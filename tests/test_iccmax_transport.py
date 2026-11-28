@@ -33,6 +33,7 @@ typedef int NTSTATUS;
 #define STATUS_INVALID_BUFFER_SIZE -4
 #define STATUS_IO_TIMEOUT -5
 #define STATUS_IO_DEVICE_ERROR -6
+#define STATUS_NOT_SUPPORTED -7
 #define NT_SUCCESS(s) ((s) >= 0)
 #define _In_
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
@@ -65,6 +66,7 @@ static void SofLogBreadcrumb(const char *s) { snprintf(last_breadcrumb, sizeof(l
 #define SOF_HDA_ADSP_REG_SD_BDLPU 28u
 #define SOF_HDA_SD_CTL_DMA_START 2u
 #define SOF_HDA_SD_CTL_DMA_RESET 1u
+#define SOF_HDA_SD_CTL_TRAFFIC_PRIORITY 0x040000u
 #define SOF_HDA_SD_STS_DMA_ERRORS 0x18u
 #define SOF_HDA_CL_DMA_SD_INT_MASK 0x1cu
 #define HDA_DSP_ADSPCS_CSTALL_MASK(c) ((c)<<8)
@@ -182,6 +184,36 @@ int main(void) {
     assert(SofAuditColdBootOwnership(&c,&stage,&index)==STATUS_DEVICE_BUSY);
     assert(!strcmp(stage,"DSP core power"));
     writel(0x00000f0f,dsp+4);
+    /* Pujjo rev3 v14 read-only snapshot, including the actual stream counts. */
+    CTX physical = c;
+    physical.NumCaptureStreams=7; physical.NumPlaybackStreams=9;
+    physical.PpCapOffset=0x800; physical.SpbCapOffset=0x700;
+    writew(0x9701,bar+SOF_HDA_GCAP);
+    writel(0x40000000u,bar+0x804);
+    writel(0x040000u,bar+0x80);
+    UCHAR before[sizeof(bar)]; memcpy(before,bar,sizeof(bar));
+    assert(SofAuditColdBootOwnership(&physical,&stage,&index)==STATUS_SUCCESS);
+    assert(!strcmp(stage,"complete") && index==MAXULONG);
+    assert(strstr(last_breadcrumb,"Boot SD0 CTL=0x040000 (masked=0x000000) STS=0x00 (W1C=0x00) CBL=0x00000000 LVI=0x0000 FMT=0x0000 BDLPL=0x00000000 BDLPU=0x00000000"));
+    assert(!memcmp(before,bar,sizeof(bar)) && readl(dsp+4)==0x00000f0f);
+    SOF_ICCMAX_DMA tpDma={0};
+    assert(SofStartIccmaxDma(&physical,&tpDma)==STATUS_NOT_SUPPORTED);
+    assert(!allocs && !tpDma.Published && !SofDmaPublishedSlots(&physical));
+    assert(!memcmp(before,bar,sizeof(bar)));
+    /* TP cannot hide an owned BDL, reset or running descriptor. */
+    writel(0x1000,bar+0x98);
+    assert(SofAuditColdBootOwnership(&physical,&stage,&index)==STATUS_DEVICE_BUSY);
+    writel(0,bar+0x98);
+    writel(1,bar+0x9c);
+    assert(SofAuditColdBootOwnership(&physical,&stage,&index)==STATUS_DEVICE_BUSY);
+    writel(0,bar+0x9c);
+    bar[0x80]=1;
+    assert(SofAuditColdBootOwnership(&physical,&stage,&index)==STATUS_DEVICE_BUSY);
+    bar[0x80]=2;
+    assert(SofAuditColdBootOwnership(&physical,&stage,&index)==STATUS_DEVICE_BUSY);
+    bar[0x80]=0;
+    writel(0,bar+0x804);
+    writew(0x1101,bar+SOF_HDA_GCAP);
     c.SpbCapOffset=0x300;
     writel(128,bar+0x310);
     assert(SofAuditColdBootOwnership(&c,&stage,&index)==STATUS_DEVICE_BUSY);
@@ -192,7 +224,9 @@ int main(void) {
     assert(!strcmp(stage,"boot descriptor configuration") && index==1);
     writew(0,bar+0xa0+SOF_HDA_ADSP_REG_SD_FORMAT);
     const struct { unsigned offset, value; const char *description; } configuration[] = {
-        {0x82,0x04,"CTL=0x040000 (masked=0x040000)"},
+        {0x82,0x14,"CTL=0x140000 (masked=0x100000)"},
+        {0x82,0x05,"CTL=0x050000 (masked=0x010000)"},
+        {0x80,0x04,"CTL=0x040004 (masked=0x000004)"},
         {0x83,0x10,"STS=0x10 (W1C=0x10)"},
         {0x88,0x80,"CBL=0x00000080"},
         {0x8c,0x01,"LVI=0x0001"},
@@ -200,6 +234,7 @@ int main(void) {
     };
     for (unsigned i=0;i<sizeof(configuration)/sizeof(configuration[0]);++i) {
         unsigned offset=configuration[i].offset;
+        bar[0x82]=0x04;
         bar[offset]=(UCHAR)configuration[i].value;
         assert(SofAuditColdBootOwnership(&c,&stage,&index)==STATUS_DEVICE_BUSY);
         assert(!strcmp(stage,"boot descriptor configuration") && index==0);
@@ -207,6 +242,7 @@ int main(void) {
         assert(bar[offset]==configuration[i].value);
         bar[offset]=0;
     }
+    bar[0x82]=0;
     bar[0x83]=0xff;
     assert(SofAuditColdBootOwnership(&c,&stage,&index)==STATUS_DEVICE_NOT_READY);
     assert(strstr(last_breadcrumb,"STS=0xff"));

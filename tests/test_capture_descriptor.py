@@ -41,6 +41,7 @@ fixture = r"""
 #define SOF_HDA_ADSP_REG_SD_BDLPU 28
 #define SOF_HDA_SD_CTL_DMA_START 2u
 #define SOF_HDA_SD_CTL_DMA_RESET 1u
+#define SOF_HDA_SD_CTL_TRAFFIC_PRIORITY 0x040000u
 #define SOF_HDA_REG_PP_PPCTL 4
 #define SOF_HDA_PPCTL_GPROCEN (1u<<30)
 #define SOF_HDA_PERIOD_COMPLETE 4
@@ -86,6 +87,12 @@ int main(void) {
  writel(SOF_HDA_PPCTL_GPROCEN|1u,bar+132);
  writes=0;
  assert(SofWaveRtConfigureHdaStream(&s)==STATUS_DEVICE_BUSY && !writes);
+ writel(SOF_HDA_PPCTL_GPROCEN,bar+132);
+ bar[2]=4; writes=0;
+ assert(SofWaveRtConfigureHdaStream(&s)==STATUS_NOT_SUPPORTED);
+ assert(!writes && !s.DescriptorPublished && !SofDmaPublishedSlots(&d));
+ assert(bar[2]==4);
+ bar[2]=0;
  for(unsigned i=0;i<sizeof(offsets)/sizeof(offsets[0]);++i) {
    writel(SOF_HDA_PPCTL_GPROCEN|4u,bar+132);
    drop=bar+offsets[i];
@@ -109,6 +116,10 @@ int main(void) {
  assert(SofWaveRtStopHdaStream(&s)==0 && SofWaveRtResetHdaStream(&s)==0 && !writes);
  bar[0]=0;
  assert(SofWaveRtConfigureHdaStream(&s)==0 && s.DescriptorPublished);
+ bar[2]|=4; writes=0;
+ assert(SofWaveRtSetHdaControl(bar, SOF_HDA_SD_CTL_DMA_START,
+    SOF_HDA_SD_CTL_DMA_START)==STATUS_NOT_SUPPORTED && !writes);
+ assert(bar[2]&4);
  late_fault=1;
  assert(SofWaveRtResetHdaStream(&s)<0 && s.DescriptorPublished);
  late_fault=0; d.removed=1; writes=0;
@@ -119,6 +130,7 @@ int main(void) {
  assert(SofWaveRtResetHdaStream(&s)<0 && s.DescriptorPublished && SofDmaPublishedSlots(&d)==1);
  drop=NULL;
  assert(SofWaveRtResetHdaStream(&s)==0 && !s.DescriptorPublished);
+ assert(bar[2]&4); /* STOP/reset preserves TP when it is observed set. */
  memset(bar,0,sizeof(bar));
  writel(SOF_HDA_PPCTL_GPROCEN,bar+132);
  assert(SofWaveRtConfigureHdaStream(&s)==0);

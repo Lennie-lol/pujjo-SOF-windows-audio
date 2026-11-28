@@ -1176,6 +1176,8 @@ static NTSTATUS SofWaveRtSetHdaControl(PUCHAR Regs, ULONG Mask, ULONG Value)
     if (!Regs) return STATUS_DEVICE_NOT_READY;
     ctl = readl(Regs + SOF_HDA_ADSP_REG_SD_CTL);
     if (ctl == MAXULONG) return STATUS_DEVICE_NOT_READY;
+    if ((Value & SOF_HDA_SD_CTL_DMA_START) && (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY))
+        return STATUS_NOT_SUPPORTED;
     /* SD_CTL shares the top byte with W1C SD_STS. */
     writel(((ctl & 0x00ffffffu) & ~Mask) | Value, Regs + SOF_HDA_ADSP_REG_SD_CTL);
     for (ULONG i = 0; i < 500u; ++i) {
@@ -1218,6 +1220,7 @@ NTSTATUS SofWaveRtConfigureHdaStream(_In_ PSOF_WAVERT_STREAM Stream)
             readl(regs + SOF_HDA_ADSP_REG_SD_BDLPL) ||
             readl(regs + SOF_HDA_ADSP_REG_SD_BDLPU))
             return STATUS_DEVICE_BUSY;
+        if (descriptor & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) return STATUS_NOT_SUPPORTED;
     }
     format = SofHdaComputeFormatWord(Stream->Format.SamplingFrequency,
         Stream->Format.ValidBitDepth, Stream->Format.ChannelsCount);
@@ -1233,6 +1236,9 @@ NTSTATUS SofWaveRtConfigureHdaStream(_In_ PSOF_WAVERT_STREAM Stream)
     if (!NT_SUCCESS(status)) return status;
     status = SofWaveRtSetHdaControl(regs, SOF_HDA_SD_CTL_DMA_RESET | SOF_HDA_SD_CTL_DMA_START, 0);
     if (!NT_SUCCESS(status)) return status;
+    ctl = readl(regs + SOF_HDA_ADSP_REG_SD_CTL);
+    if (ctl == MAXULONG) return STATUS_DEVICE_NOT_READY;
+    if (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) return STATUS_NOT_SUPPORTED;
 
     ctl = readl(ppctl);
     if (ctl == MAXULONG || !(ctl & SOF_HDA_PPCTL_GPROCEN) ||
@@ -1258,7 +1264,8 @@ NTSTATUS SofWaveRtConfigureHdaStream(_In_ PSOF_WAVERT_STREAM Stream)
         readw(regs + SOF_HDA_ADSP_REG_SD_LVI) != Stream->BdlPeriodCount - 1u ||
         readw(regs + SOF_HDA_ADSP_REG_SD_FORMAT) != format)
         return STATUS_DEVICE_CONFIGURATION_ERROR;
-    return SofWaveRtSetHdaControl(regs, 0x00ffffffu, Stream->StreamTag << 20);
+    return SofWaveRtSetHdaControl(regs, 0x00ffffffu & ~SOF_HDA_SD_CTL_TRAFFIC_PRIORITY,
+        Stream->StreamTag << 20);
 #else
     UNREFERENCED_PARAMETER(Stream);
     return STATUS_SUCCESS;

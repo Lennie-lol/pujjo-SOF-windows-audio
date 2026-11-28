@@ -906,8 +906,8 @@ SofConfigureCodeLoaderDma(
     bdl[1].Size = plan.second.length;
     bdl[1].Ioc = 0;
 
-    /* The ADL-N/x64 WDF common buffers are coherent. Publish the completed
-     * payload and both descriptors before any MMIO exposes the BDL. */
+    /* Order payload and BDL writes before MMIO publication. This barrier
+     * does not provide cache maintenance for non-snooped traffic. */
     KeMemoryBarrier();
 
     /*
@@ -916,6 +916,7 @@ SofConfigureCodeLoaderDma(
      */
     ctl = SofCodeLoaderReadControl(streamRegs);
     if (ctl == MAXULONG) return STATUS_DEVICE_NOT_READY;
+    if (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) return STATUS_NOT_SUPPORTED;
     if ((ctl & (SOF_HDA_SD_CTL_DMA_START | SOF_HDA_SD_CTL_DMA_RESET)) ||
         readl(streamRegs + SOF_HDA_ADSP_REG_SD_BDLPL) != 0 ||
         readl(streamRegs + SOF_HDA_ADSP_REG_SD_BDLPU) != 0)
@@ -929,7 +930,7 @@ SofConfigureCodeLoaderDma(
     }
     if (timeout == 500u) return STATUS_IO_TIMEOUT;
 
-    SofCodeLoaderWriteControl(streamRegs, 0);
+    SofCodeLoaderWriteControl(streamRegs, ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY);
     for (timeout = 0; timeout < 500u; ++timeout) {
         ctl = SofCodeLoaderReadControl(streamRegs);
         if (ctl == 0xFFFFFFFFu) return STATUS_DEVICE_NOT_READY;
@@ -938,6 +939,7 @@ SofConfigureCodeLoaderDma(
     }
     if (timeout == 500u || (ctl & SOF_HDA_SD_CTL_DMA_START))
         return STATUS_IO_TIMEOUT;
+    if (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) return STATUS_NOT_SUPPORTED;
 
     /* Snapshot the control registers before publishing an address to DMA.
      * An inaccessible capability must never become an all-ones write. */
@@ -1328,10 +1330,9 @@ NTSTATUS SofRestoreBootController(_In_ PSOF_DEVICE_CONTEXT Ctx)
 }
 
 #ifdef PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT
-/* SDnCTL stream tag, traffic priority, stripe, interrupt enables, RUN and
- * SRST. DIR is excluded. TP has an implementation-dependent reset value,
- * so a TP-only rejection needs board evidence before changing admission. */
-#define SOF_BOOT_SD_CTL_AUDIT_MASK 0x00f7001fu
+/* SDnCTL stream tag, stripe, interrupt enables, RUN and SRST. Exclude DIR
+ * and TP, whose implementation-dependent reset value is valid when idle. */
+#define SOF_BOOT_SD_CTL_AUDIT_MASK 0x00f3001fu
 
 /* Intel HD Audio rev 1.0a, section 3.3: audit all advertised stream
  * descriptors and the other bus-master engines before taking global DSP
@@ -1375,7 +1376,7 @@ static NTSTATUS SofAuditColdBootOwnership(PSOF_DEVICE_CONTEXT Ctx, const char **
         if (slot == 0 || slot == capture) {
             /* Boot resets these two descriptors. Their writable fields
              * and W1C status must start clean because lost status cannot
-             * be restored. Ignore the hardwired stream direction bit. */
+             * be restored. DIR and TP do not establish ownership. */
             *Stage = "boot descriptor configuration";
             UCHAR status = READ_REGISTER_UCHAR(regs + SOF_HDA_ADSP_REG_SD_STS);
             ULONG cbl = readl(regs + SOF_HDA_ADSP_REG_SD_CBL);
@@ -1385,14 +1386,16 @@ static NTSTATUS SofAuditColdBootOwnership(PSOF_DEVICE_CONTEXT Ctx, const char **
             ULONG statusBlocked = status & SOF_HDA_CL_DMA_SD_INT_MASK;
             BOOLEAN available = status != 0xffu && cbl != MAXULONG &&
                 lvi != 0xffffu && format != 0xffffu && !SofDeviceRemoved(Ctx);
-            if (!available || ctlBlocked || statusBlocked || cbl || lvi || format) {
+            BOOLEAN configured = ctlBlocked || statusBlocked || cbl || lvi || format;
+            if (!available || configured || (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY)) {
                 char message[256];
                 RtlStringCbPrintfA(message, sizeof(message),
                     "[HDA] Boot SD%u CTL=0x%06x (masked=0x%06x) STS=0x%02x (W1C=0x%02x) CBL=0x%08x LVI=0x%04x FMT=0x%04x BDLPL=0x%08x BDLPU=0x%08x\n",
                     slot, ctl, ctlBlocked, (ULONG)status, statusBlocked, cbl, lvi, format, low, high);
                 SofLogBreadcrumb(message);
-                return available ? STATUS_DEVICE_BUSY : STATUS_DEVICE_NOT_READY;
             }
+            if (!available) return STATUS_DEVICE_NOT_READY;
+            if (configured) return STATUS_DEVICE_BUSY;
         }
     }
     if (Ctx->SpbCapOffset) {
@@ -1574,7 +1577,8 @@ static NTSTATUS SofStopAndDetachBootStream(PSOF_DEVICE_CONTEXT Ctx, PUCHAR Regis
     if (*DmaStatus == 0xffu) return STATUS_DEVICE_NOT_READY;
     /* Require reset assertion and deassertion, not just RUN clear. */
     if (SofDeviceRemoved(Ctx)) return STATUS_DEVICE_NOT_READY;
-    SofCodeLoaderWriteControl(Registers, SOF_HDA_SD_CTL_DMA_RESET);
+    SofCodeLoaderWriteControl(Registers,
+        (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) | SOF_HDA_SD_CTL_DMA_RESET);
     for (attempt = 0; attempt < 500u; ++attempt) {
         ctl = SofCodeLoaderReadControl(Registers);
         if (ctl == MAXULONG || SofDeviceRemoved(Ctx)) return STATUS_DEVICE_NOT_READY;
@@ -1583,7 +1587,7 @@ static NTSTATUS SofStopAndDetachBootStream(PSOF_DEVICE_CONTEXT Ctx, PUCHAR Regis
         KeStallExecutionProcessor(10);
     }
     if (attempt == 500u) return STATUS_IO_TIMEOUT;
-    SofCodeLoaderWriteControl(Registers, 0);
+    SofCodeLoaderWriteControl(Registers, ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY);
     for (attempt = 0; attempt < 500u; ++attempt) {
         ctl = SofCodeLoaderReadControl(Registers);
         if (ctl == MAXULONG || SofDeviceRemoved(Ctx)) return STATUS_DEVICE_NOT_READY;
@@ -1665,6 +1669,8 @@ static NTSTATUS SofStartIccmaxDma(PSOF_DEVICE_CONTEXT Ctx, SOF_ICCMAX_DMA *Dma)
         readl(Dma->Registers + SOF_HDA_ADSP_REG_SD_BDLPL) != 0 ||
         readl(Dma->Registers + SOF_HDA_ADSP_REG_SD_BDLPU) != 0)
         return STATUS_DEVICE_BUSY;
+    /* The cached MDL-backed buffers have no non-snooped DMA contract. */
+    if (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) return STATUS_NOT_SUPPORTED;
     /* This capture slot is reserved for the workaround. Refuse stale
      * stream errors before publishing either common buffer. */
     UCHAR dmaStatus = READ_REGISTER_UCHAR(Dma->Registers + SOF_HDA_ADSP_REG_SD_STS);
@@ -1715,6 +1721,9 @@ static NTSTATUS SofStartIccmaxDma(PSOF_DEVICE_CONTEXT Ctx, SOF_ICCMAX_DMA *Dma)
         Dma->Bdl.PhysicalAddress.LowPart, (ULONG)Dma->Bdl.PhysicalAddress.HighPart);
     if (!NT_SUCCESS(status)) return status;
     if (!SofDmaPublicationGateOpen(Ctx)) return STATUS_DEVICE_NOT_READY;
+    ctl = SofCodeLoaderReadControl(Dma->Registers);
+    if (ctl == MAXULONG) return STATUS_DEVICE_NOT_READY;
+    if (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) return STATUS_NOT_SUPPORTED;
     SofCodeLoaderWriteControl(Dma->Registers, SOF_HDA_SD_CTL_DMA_START);
     for (ULONG i = 0; i < 500u; ++i) {
         ctl = SofCodeLoaderReadControl(Dma->Registers);
@@ -2355,6 +2364,10 @@ SofStartFirmwareBoot(
         if (ctlVal == 0xFFFFFFFFu || (ctlVal & SOF_HDA_SD_CTL_DMA_START)) {
             status = STATUS_DEVICE_NOT_READY;
             goto dma_unconfirmed;
+        }
+        if (ctlVal & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) {
+            status = STATUS_NOT_SUPPORTED;
+            goto stop_dma;
         }
         /* IRQs are still masked. Reject an incoming doorbell that arrived
          * during descriptor validation, before this image can execute. */

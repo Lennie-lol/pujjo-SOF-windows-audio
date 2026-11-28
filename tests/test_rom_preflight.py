@@ -10,19 +10,20 @@ loader = (root / "src/driver/Loader.c").read_text()
 begin = device.index("static NTSTATUS SofInspectPciCapabilities(")
 parser = device[begin:device.index("\n}", begin)+2]
 snapshot = loader.split("VOID SofLogColdBootReadiness(", 1)[1].split("\n}",1)[0]
+audit = loader.split("static NTSTATUS SofAuditColdBootOwnership(", 1)[1].split("\n}",1)[0]
 for bad in ("writel(", "writew(", "WRITE_REGISTER_", "SofAcquireBootProcessing", "SofStartFirmwareBoot", "DeviceReset(", "WdfDmaEnablerCreate", "SofBeginDmaJournal"):
-    assert bad not in snapshot + parser, bad
+    assert bad not in snapshot + audit + parser, bad
 branch = device.split("A physical read-only pre-DMA milestone",1)[1].split("#else",1)[0]
 assert branch.index("SofLogColdBootReadiness(ctx)") < branch.index("SofUnmapPreparedBars(ctx)")
 assert "defined(PUJJO_DMIC_DMA_PREFLIGHT) || defined(PUJJO_DMIC_DETECTION_TEST)" in device
 inf = (root / "packaging/diagnostics/pujjo_dsp_rom_preflight.inx").read_text()
-assert "DriverVer=11/28/2026,0.0.14.0" in inf
+assert "DriverVer=11/28/2026,0.0.15.0" in inf
 for key in ("SafeBootPolicy", "BootSafetyToken", "ArmedTesting", "EnablePortCls", "EnableS0Idle", "EnableUsbOffload"):
     assert f"HKR,Parameters,{key},0x00010001,0" in inf
 assert "RemappingSupported" not in inf and "AddInterface" not in inf
 workflow = (root / ".github/workflows/compile-windows.yml").read_text()
 assert "PUJJO_DSP_BOOT_DIAGNOSTIC /DPUJJO_DMIC_ROM_PREFLIGHT" in workflow
-assert "Pujjo-v0.0.14.0-ROM-READINESS-UNSIGNED" in workflow
+assert "Pujjo-v0.0.15.0-ROM-READINESS-UNSIGNED" in workflow
 assert "-RomPreflight" in workflow
 fixture = r"""
 #include <stdint.h>
