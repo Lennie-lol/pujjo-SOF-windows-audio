@@ -55,16 +55,22 @@ typedef int NTSTATUS;
 #define SOF_HDA_ADSP_REG_SD_STS 3u
 #define SOF_HDA_ADSP_REG_SD_CBL 8u
 #define SOF_HDA_ADSP_REG_SD_LVI 12u
+#define SOF_HDA_ADSP_REG_SD_FORMAT 18u
+#define SOF_HDA_REG_CL_SPBFIFO_SPBFCCTL 4u
+#define SOF_HDA_SPIB_BASE 8u
+#define SOF_HDA_SPIB_INTERVAL 8u
+#define SOF_HDA_SPIB_SPIB 0u
 #define SOF_HDA_ADSP_REG_SD_BDLPL 24u
 #define SOF_HDA_ADSP_REG_SD_BDLPU 28u
 #define SOF_HDA_SD_CTL_DMA_START 2u
 #define SOF_HDA_SD_CTL_DMA_RESET 1u
 #define SOF_HDA_SD_STS_DMA_ERRORS 0x18u
 #define SOF_HDA_CL_DMA_SD_INT_MASK 0x1cu
+#define HDA_DSP_ADSPCS_CSTALL_MASK(c) ((c)<<8)
 typedef struct { ULONG AddrLow, AddrHigh, Size, Ioc; } BDL, *PSOF_INTEL_DSP_BDL;
 typedef struct { void *VirtualAddress, *CommonBuffer; struct {ULONG LowPart, HighPart;} PhysicalAddress; BOOLEAN Published; } SOF_DMA_BUFFER, *PSOF_DMA_BUFFER;
 typedef struct { PUCHAR Bar0VirtualAddress; ULONG Bar0Length, NumCaptureStreams,
-    NumPlaybackStreams, PpCapOffset, BootPpBitsAdded, BootIntBitsAdded;
+    NumPlaybackStreams, PpCapOffset, SpbCapOffset, BootPpBitsAdded, BootIntBitsAdded;
     BOOLEAN Removed, DspNeedsPowerDown, BootDmaStopUnconfirmed, IrqMaskNeeded, AudioDmaFaulted;
     BOOLEAN HardwarePrepared;
     volatile int32_t DmaPublicationState;
@@ -162,6 +168,18 @@ int main(void) {
     writel(8,bar+0x204);
     assert(SofAcquireBootProcessing(&c)==STATUS_DEVICE_BUSY && !c.BootPpBitsAdded);
     writel(0,bar+0x204);
+    assert(SofAuditColdBootOwnership(&c,&stage,&index)==STATUS_DEVICE_BUSY);
+    assert(!strcmp(stage,"DSP core power"));
+    writel(0x00000f0f,dsp+4);
+    c.SpbCapOffset=0x300;
+    writel(128,bar+0x310);
+    assert(SofAuditColdBootOwnership(&c,&stage,&index)==STATUS_DEVICE_BUSY);
+    assert(!strcmp(stage,"code-loader SPIB") && index==1 && readl(bar+0x310)==128);
+    writel(0,bar+0x310);
+    writew(0x40,bar+0xa0+SOF_HDA_ADSP_REG_SD_FORMAT);
+    assert(SofAuditColdBootOwnership(&c,&stage,&index)==STATUS_DEVICE_BUSY);
+    assert(!strcmp(stage,"boot descriptor configuration") && index==1);
+    writew(0,bar+0xa0+SOF_HDA_ADSP_REG_SD_FORMAT);
     assert(SofAuditColdBootOwnership(&c,&stage,&index)==STATUS_SUCCESS);
     assert(!strcmp(stage,"complete") && index==MAXULONG);
     assert(SofAcquireBootProcessing(&c)==0 && c.BootPpBitsAdded==SOF_HDA_PPCTL_GPROCEN);

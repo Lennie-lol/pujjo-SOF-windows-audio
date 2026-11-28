@@ -616,7 +616,8 @@ static NTSTATUS SofCavsCoreTransition(PSOF_DEVICE_CONTEXT Ctx,
     ULONG mask, ULONG value, ULONG expectedMask, ULONG expected)
 {
     ULONG current, attempt;
-    if (!Ctx || !Ctx->HwDesc || Ctx->HwDesc->IsAce || !Ctx->Bar4VirtualAddress)
+    if (!Ctx || !Ctx->HwDesc || Ctx->HwDesc->IsAce || !Ctx->Bar4VirtualAddress ||
+        SofDeviceRemoved(Ctx))
         return STATUS_DEVICE_NOT_READY;
     if (!pj_ipc4_mmio_span_valid(Ctx->Bar4Length, HDA_DSP_REG_ADSPCS, 4u))
         return STATUS_INVALID_BUFFER_SIZE;
@@ -627,7 +628,7 @@ static NTSTATUS SofCavsCoreTransition(PSOF_DEVICE_CONTEXT Ctx,
                      (current & ~mask) | value);
     for (attempt = 0; attempt < 5000u; ++attempt) {
         current = SofDspRead32(Ctx->Bar4VirtualAddress, HDA_DSP_REG_ADSPCS);
-        if (current == 0xFFFFFFFFu) return STATUS_DEVICE_NOT_READY;
+        if (current == 0xFFFFFFFFu || SofDeviceRemoved(Ctx)) return STATUS_DEVICE_NOT_READY;
         if ((current & (expectedMask | mask)) == (expected | value))
             return STATUS_SUCCESS;
         KeStallExecutionProcessor(10);
@@ -954,7 +955,7 @@ SofConfigureCodeLoaderDma(
 
     /* Only decouple a stream after the controller acknowledged its reset. */
     if (Ctx->PpCapOffset) {
-        Ctx->BootPpBitsAdded |= ~ppctl & SOF_HDA_PPCTL_PIE;
+        Ctx->BootPpBitsAdded |= (1u << streamIndex) | (~ppctl & SOF_HDA_PPCTL_PIE);
         writel(ppctl | (1u << streamIndex) | SOF_HDA_PPCTL_GPROCEN | SOF_HDA_PPCTL_PIE,
                bar0 + Ctx->PpCapOffset + SOF_HDA_REG_PP_PPCTL);
     }
@@ -1316,7 +1317,7 @@ NTSTATUS SofRestoreBootController(_In_ PSOF_DEVICE_CONTEXT Ctx)
         ULONG mask = *owned[i];
         if (mask) {
             ULONG value = readl(regs[i]);
-            if (value == MAXULONG) return STATUS_DEVICE_NOT_READY;
+        if (value == MAXULONG || SofDeviceRemoved(Ctx)) return STATUS_DEVICE_NOT_READY;
             writel(value & ~mask, regs[i]);
             value = readl(regs[i]);
             if (value == MAXULONG || (value & mask)) return STATUS_DEVICE_NOT_READY;
@@ -1366,6 +1367,37 @@ static NTSTATUS SofAuditColdBootOwnership(PSOF_DEVICE_CONTEXT Ctx, const char **
             return STATUS_DEVICE_NOT_READY;
         if ((ctl & (SOF_HDA_SD_CTL_DMA_START | SOF_HDA_SD_CTL_DMA_RESET)) || low || high)
             return STATUS_DEVICE_BUSY;
+        if (slot == 0 || slot == capture) {
+            /* Boot resets these two descriptors. Their writable fields
+             * and W1C status must start clean because lost status cannot
+             * be restored. Ignore the hardwired stream direction bit. */
+            *Stage = "boot descriptor configuration";
+            UCHAR status = READ_REGISTER_UCHAR(regs + SOF_HDA_ADSP_REG_SD_STS);
+            ULONG cbl = readl(regs + SOF_HDA_ADSP_REG_SD_CBL);
+            ULONG lvi = readw(regs + SOF_HDA_ADSP_REG_SD_LVI);
+            ULONG format = readw(regs + SOF_HDA_ADSP_REG_SD_FORMAT);
+            if (status == 0xffu || cbl == MAXULONG || lvi == 0xffffu || format == 0xffffu)
+                return STATUS_DEVICE_NOT_READY;
+            if ((ctl & 0x00f7001fu) || (status & SOF_HDA_CL_DMA_SD_INT_MASK) ||
+                cbl || lvi || format)
+                return STATUS_DEVICE_BUSY;
+        }
+    }
+    if (Ctx->SpbCapOffset) {
+        *Stage = "code-loader SPIB";
+        *Index = capture;
+        ULONG control = Ctx->SpbCapOffset + SOF_HDA_REG_CL_SPBFIFO_SPBFCCTL;
+        ULONG credit = Ctx->SpbCapOffset + SOF_HDA_SPIB_BASE +
+            capture * SOF_HDA_SPIB_INTERVAL + SOF_HDA_SPIB_SPIB;
+        if (!pj_ipc4_mmio_span_valid(Ctx->Bar0Length, control, sizeof(ULONG)) ||
+            !pj_ipc4_mmio_span_valid(Ctx->Bar0Length, credit, sizeof(ULONG)))
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        ULONG enables = readl(bar0 + control);
+        ULONG bytes = readl(bar0 + credit);
+        if (enables == MAXULONG || bytes == MAXULONG)
+            return STATUS_DEVICE_NOT_READY;
+        if ((enables & (1u << capture)) || bytes)
+            return STATUS_DEVICE_BUSY;
     }
     /* CORB/RIRB control DMA-enable (bit 1); base pairs; DMA position
      * base/enable. Even a stopped engine with foreign addresses is not
@@ -1392,6 +1424,9 @@ static NTSTATUS SofAuditColdBootOwnership(PSOF_DEVICE_CONTEXT Ctx, const char **
     /* A core held in reset can still belong to another power owner.
      * Cold rollback powers core zero off, so require it to start off. */
     if (core & (HDA_DSP_ADSPCS_SPA_MASK(0xffu) | HDA_DSP_ADSPCS_CPA_MASK(0xffu)))
+        return STATUS_DEVICE_BUSY;
+    ULONG parked = HDA_DSP_ADSPCS_CRST_MASK(1) | HDA_DSP_ADSPCS_CSTALL_MASK(1);
+    if ((core & parked) != parked)
         return STATUS_DEVICE_BUSY;
     *Stage = "complete";
     return STATUS_SUCCESS;
@@ -1490,13 +1525,14 @@ static NTSTATUS SofStopAndDetachBootStream(PSOF_DEVICE_CONTEXT Ctx, PUCHAR Regis
          (low || high || (ctl & (SOF_HDA_SD_CTL_DMA_START | SOF_HDA_SD_CTL_DMA_RESET)))))
         return STATUS_DEVICE_NOT_READY;
     SofCodeLoaderWriteControl(Registers, ctl & ~SOF_HDA_SD_CTL_DMA_START);
-    for (attempt = 0; attempt < 500u; ++attempt) {
+    /* Intel HDA §4.5.4 DCN recommends at least 10 ms for RUN-clear. */
+    for (attempt = 0; attempt <= 1000u; ++attempt) {
         ctl = SofCodeLoaderReadControl(Registers);
-        if (ctl == MAXULONG) return STATUS_DEVICE_NOT_READY;
+        if (ctl == MAXULONG || SofDeviceRemoved(Ctx)) return STATUS_DEVICE_NOT_READY;
         if (!(ctl & SOF_HDA_SD_CTL_DMA_START)) break;
+        if (attempt == 1000u) return STATUS_IO_TIMEOUT;
         KeStallExecutionProcessor(10);
     }
-    if (attempt == 500u) return STATUS_IO_TIMEOUT;
     *DmaStatus = READ_REGISTER_UCHAR(Registers + SOF_HDA_ADSP_REG_SD_STS);
     if (*DmaStatus == 0xffu) return STATUS_DEVICE_NOT_READY;
     /* Require reset assertion and deassertion, not just RUN clear. */
@@ -1683,7 +1719,7 @@ static NTSTATUS SofQueryBootedFirmwareVersion(PSOF_DEVICE_CONTEXT Ctx,
     USHORT version[4];
     NTSTATUS status = SofIpcGetBootFirmwareVersion(Ctx, version);
 
-    if (!NT_SUCCESS(status)) return status;
+    if (status != STATUS_SUCCESS) return status;
     if (version[0] != Info->MajorVersion || version[1] != Info->MinorVersion ||
         version[2] != Info->HotfixVersion || version[3] != Info->BuildVersion)
         return STATUS_REVISION_MISMATCH;
@@ -1943,8 +1979,7 @@ SofStartFirmwareBoot(
             Ctx->GainModule = Ctx->GainProfile.module;
     }
 
-    /* v11: no currently established Pujjo platform removal/drain contract.
-     * The independent hard gate sits before DMA mapping or hardware writes.
+    /* The independent hard gate sits before DMA mapping or hardware writes.
      * A clean registry journal is necessary but never sufficient. */
     if (!SofPlatformDmaQualified(Ctx)) {
         SofFreeFirmwareBuffer(rawFw);
@@ -1992,6 +2027,16 @@ SofStartFirmwareBoot(
      * Disable channel interrupts only after the firmware image is accepted. */
     status = SofAcquireBootProcessing(Ctx);
     if (!NT_SUCCESS(status)) goto boot_failed;
+    /* Cold boot takes ownership only from a masked IPC channel and route.
+     * Masking an existing owner would destroy pre-boot interrupt state. */
+    ULONG ipcControl = SofDspRead32(bar4, Ctx->HwDesc->HipcCtl);
+    ULONG ipcRoute = SofDspRead32(bar4, HDA_DSP_REG_ADSPIC);
+    if (ipcControl == MAXULONG || ipcRoute == MAXULONG ||
+        (ipcControl & (Ctx->HwDesc->HipcCtlBusy | Ctx->HwDesc->HipcCtlDone)) ||
+        (ipcRoute & HDA_DSP_IPC_INTERRUPT) || SofDeviceRemoved(Ctx)) {
+        status = STATUS_DEVICE_NOT_READY;
+        goto boot_failed;
+    }
     if (!SofIpcDisableInterrupts(Ctx)) {
         status = STATUS_DEVICE_NOT_READY;
         goto boot_failed;
@@ -2382,20 +2427,6 @@ stop_dma:
             status = STATUS_IO_DEVICE_ERROR;
         dmaConfigured = FALSE;
         {
-            ULONG intctl = readl(bar0 + SOF_HDA_INTCTL);
-            if (intctl == MAXULONG) {
-                status = STATUS_DEVICE_NOT_READY;
-                goto boot_failed;
-            }
-            writel(intctl & ~(1u << streamIndex), bar0 + SOF_HDA_INTCTL);
-            intctl = readl(bar0 + SOF_HDA_INTCTL);
-            if (intctl == MAXULONG || (intctl & (1u << streamIndex))) {
-                status = STATUS_DEVICE_NOT_READY;
-                goto boot_failed;
-            }
-        }
-
-        {
             PUCHAR ppControl = bar0 + Ctx->PpCapOffset + SOF_HDA_REG_PP_PPCTL;
             ULONG ppctl = readl(ppControl);
             if (ppctl == MAXULONG) {
@@ -2408,6 +2439,7 @@ stop_dma:
                 status = STATUS_DEVICE_NOT_READY;
                 goto boot_failed;
             }
+            Ctx->BootPpBitsAdded &= ~(1u << streamIndex);
         }
 
         if (Ctx->SpbCapOffset) {
@@ -2440,6 +2472,11 @@ stop_dma:
 
     status = SofStopIccmaxDma(Ctx, &iccmax);
     if (!NT_SUCCESS(status)) goto boot_failed;
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    /* The version exchange uses the mailbox. This candidate has no
+     * further reason to publish any host DMA address. */
+    SofCloseDmaPublicationGate(Ctx);
+#endif
 
     /* Re-read the ROM state AFTER both playback DMA and ICCMAX are stopped.
      * An earlier FW_ENTERED sample cannot attest to the state after teardown.
@@ -2493,8 +2530,9 @@ stop_dma:
 
     if (bootState == SOF_FW_BOOT_READY_RECEIVED) {
         status = SofQueryBootedFirmwareVersion(Ctx, &fwInfo);
-        if (!NT_SUCCESS(status)) {
+        if (status != STATUS_SUCCESS) {
             SofLogBreadcrumb("[IPC4] Running firmware version query failed.\n");
+            if (NT_SUCCESS(status)) status = STATUS_DEVICE_PROTOCOL_ERROR;
             goto boot_failed;
         }
         KeAcquireSpinLock(&Ctx->IpcLock, &oldIrql);
@@ -2544,9 +2582,12 @@ dma_unconfirmed:
         SofRetryRetainedDma(Ctx);
         SofLogBreadcrumb("[DMA] DMA detach failed. Session quarantined.\n");
     }
-    if (Ctx->DspNeedsPowerDown) {
+    BOOLEAN masked = !Ctx->IrqMaskNeeded && !Ctx->IrqArmed;
+    if (Ctx->IrqMaskNeeded || Ctx->IrqArmed)
+        masked = SofIpcDisableInterrupts(Ctx);
+    SofIpcQuiesce(Ctx);
+    if (Ctx->DspNeedsPowerDown && masked && !SofDeviceRemoved(Ctx)) {
         NTSTATUS rollbackStatus;
-        SofIpcDisableInterrupts(Ctx);
         rollbackStatus = SofPowerDownDsp(Ctx);
         if (!NT_SUCCESS(rollbackStatus))
             SofLogBreadcrumb("[Power] DSP rollback could not be confirmed.\n");

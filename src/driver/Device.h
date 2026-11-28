@@ -254,6 +254,7 @@ typedef struct _SOF_DEVICE_CONTEXT {
     BOOLEAN             DspNeedsPowerDown;
     ULONG               BootPpBitsAdded;
     ULONG               BootIntBitsAdded;
+    BOOLEAN             RomBootShutdownComplete;
     BOOLEAN             BootDmaStopUnconfirmed;
     /* Atomic admission/descriptor ledger: bits 0..29 own published or
      * potentially published slots; bit 30 is journal admission, bit 31

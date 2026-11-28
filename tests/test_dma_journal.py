@@ -21,6 +21,9 @@ boot = loader.split("NTSTATUS\nSofStartFirmwareBoot(",1)[1]
 assert boot.index("SofPlatformDmaQualified(Ctx)") < boot.index("SofBeginDmaJournal(Ctx)") < boot.index("SofAllocateOwnedDmaBuffer(") < boot.index("SofAcquireBootProcessing(Ctx)")
 candidate = device_source.split("#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE",1)[1].split("#else",1)[0]
 assert candidate.index("SofCloseDmaPublicationGate") < candidate.index("SofIpcDisableInterrupts") < candidate.index("SofIpcQuiesce") < candidate.index("SofPowerDownDsp") < candidate.index("SofRestoreBootController") < candidate.index("return STATUS_SUCCESS")
+assert candidate.index("SofIpcDisableInterrupts") < candidate.index("ctx->FwState != SOF_FW_BOOT_COMPLETE") < candidate.index("SofIpcQuiesce")
+assert candidate.index("SofDmaPublishedSlots(ctx)") < candidate.index("SofPowerDownDsp")
+assert candidate.index("if (ipcFaulted)") < candidate.index("ctx->RomBootShutdownComplete = TRUE")
 for forbidden in ("SofPublishAudioChild", "SofPublishApprovedAnalogChildren", "WdfTimerStart"):
     assert forbidden not in candidate
 assert driver_source.count('L"DmaSessionDirty"') == 1

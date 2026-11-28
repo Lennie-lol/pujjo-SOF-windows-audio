@@ -877,6 +877,7 @@ SofEvtDeviceD0Entry(
         return bootStatus;
     }
 
+#ifndef PUJJO_DMIC_ROM_BOOT_CANDIDATE
     KeAcquireSpinLock(&ctx->IpcLock, &ipcIrql);
     ipcFaulted = ctx->IpcFaulted || ctx->FwState != SOF_FW_BOOT_COMPLETE;
     KeReleaseSpinLock(&ctx->IpcLock, ipcIrql);
@@ -891,6 +892,7 @@ SofEvtDeviceD0Entry(
             SofLogBreadcrumb("[HDA] Controller rollback could not be confirmed.\n");
         return STATUS_DEVICE_NOT_READY;
     }
+#endif
 
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
     /* Future one-shot test ends after authenticated ROM entry, FW_READY
@@ -898,14 +900,22 @@ SofEvtDeviceD0Entry(
      * watchdog, dump or ongoing powered session is part of this candidate. */
     SofCloseDmaPublicationGate(ctx);
     BOOLEAN masked = SofIpcDisableInterrupts(ctx);
+    /* A pending DPC can fault the epoch after the version reply. Check
+     * after draining IRQ work and before quiesce closes the IPC epoch. */
+    KeAcquireSpinLock(&ctx->IpcLock, &ipcIrql);
+    ipcFaulted = ctx->IpcFaulted || ctx->FwState != SOF_FW_BOOT_COMPLETE || ctx->IpcTxBusy;
+    KeReleaseSpinLock(&ctx->IpcLock, ipcIrql);
     SofIpcQuiesce(ctx);
-    NTSTATUS shutdownStatus = SofDeviceRemoved(ctx) ?
-        STATUS_DEVICE_REMOVED : SofPowerDownDsp(ctx);
+    if (SofDeviceRemoved(ctx)) return STATUS_DEVICE_REMOVED;
+    if (!masked || SofDmaPublishedSlots(ctx) || ctx->BootDmaStopUnconfirmed ||
+        ctx->AudioDmaFaulted) return STATUS_DEVICE_NOT_READY;
+    NTSTATUS shutdownStatus = SofPowerDownDsp(ctx);
     if (!NT_SUCCESS(shutdownStatus)) return shutdownStatus;
     shutdownStatus = SofRestoreBootController(ctx);
     if (!NT_SUCCESS(shutdownStatus)) return shutdownStatus;
-    if (!masked || SofDmaPublishedSlots(ctx) || ctx->BootDmaStopUnconfirmed ||
-        ctx->AudioDmaFaulted || SofDeviceRemoved(ctx)) return STATUS_DEVICE_NOT_READY;
+    if (SofDeviceRemoved(ctx)) return STATUS_DEVICE_REMOVED;
+    if (ipcFaulted) return STATUS_DEVICE_PROTOCOL_ERROR;
+    ctx->RomBootShutdownComplete = TRUE;
     SofLogBreadcrumb("[ROM] FW_READY/version IPC and shutdown complete; journal remains dirty. No audio.\n");
     return STATUS_SUCCESS;
 #else
@@ -984,6 +994,9 @@ SofEvtDeviceD0Exit(
     PSOF_DEVICE_CONTEXT ctx = GetDeviceContext(Device);
     if (!SofHardwareDevelopmentAllowed() || !ctx->HardwarePrepared) return STATUS_SUCCESS;
     SofCloseDmaPublicationGate(ctx);
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    if (ctx->RomBootShutdownComplete) return STATUS_SUCCESS;
+#endif
 
     DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_INFO_LEVEL,
                "[SOF] EvtDeviceD0Exit: Transitioning from D0 to Target State %d\n",
