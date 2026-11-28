@@ -61,6 +61,7 @@ if ($RomPreflight) {
     $romVersion = switch -Exact ($versionLines[0].Trim()) {
         'DriverVer=11/27/2026,0.0.12.0' { '0.0.12.0' }
         'DriverVer=11/28/2026,0.0.13.0' { '0.0.13.0' }
+        'DriverVer=11/28/2026,0.0.14.0' { '0.0.14.0' }
         default { throw 'Wrong ROM readiness package version' }
     }
     Require ($notice.Contains("Package version ${romVersion};") -and $notice.Contains('read-only controller and PCI capability snapshot; no DMA enabler or IRQ')) 'Missing ROM readiness notice'

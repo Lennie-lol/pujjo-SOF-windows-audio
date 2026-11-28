@@ -45,7 +45,8 @@ typedef int NTSTATUS;
 #define HDA_DSP_ADSPCS_SPA_MASK(c) ((c)<<16)
 #define HDA_DSP_ADSPCS_CPA_MASK(c) ((c)<<24)
 #define HDA_DSP_ADSPCS_CRST_MASK(c) (c)
-#define SofLogBreadcrumb(s) ((void)(s))
+static char last_breadcrumb[256];
+static void SofLogBreadcrumb(const char *s) { snprintf(last_breadcrumb, sizeof(last_breadcrumb), "%s", s); }
 #define RtlStringCbPrintfA snprintf
 #define KeMemoryBarrier() ((void)0)
 #define PAGE_SIZE 4096u
@@ -84,6 +85,8 @@ static int pj_ipc4_mmio_span_valid(ULONG length, ULONG offset, ULONG bytes) {
 static UCHAR bar[8192];
 static BDL storage[2][PAGE_SIZE/sizeof(BDL)];
 static unsigned allocs, frees, starts, ctl_reads, poison_ctl_read;
+static ULONG replacement_bdl;
+static UCHAR status_after_ack;
 static PUCHAR drop;
 static ULONG readl(PUCHAR p) { ULONG v; memcpy(&v,p,4); return v; }
 #define SofDspRead32(base,off) readl((base)+(off))
@@ -93,12 +96,20 @@ static void writew(uint16_t v, PUCHAR p) { if (p != drop) memcpy(p,&v,2); }
 static UCHAR READ_REGISTER_UCHAR(PUCHAR p) { return *p; }
 static void WRITE_REGISTER_UCHAR(PUCHAR p, UCHAR v) {
     if (p == drop) return;
-    if (p == bar+0x83) *p &= (UCHAR)~v; else *p=v;
+    if (p == bar+0x83) *p = (*p & (UCHAR)~v) | status_after_ack; else *p=v;
 }
-static ULONG SofCodeLoaderReadControl(PUCHAR p) { ++ctl_reads; return ctl_reads==poison_ctl_read ? MAXULONG : *p; }
+static ULONG SofCodeLoaderReadControl(PUCHAR p) {
+    ++ctl_reads;
+    return ctl_reads==poison_ctl_read ? MAXULONG : readl(p) & 0xffffffu;
+}
 static void SofCodeLoaderWriteControl(PUCHAR p, ULONG v) {
     if (v & SOF_HDA_SD_CTL_DMA_START) ++starts;
-    if (p != drop) *p=(UCHAR)v;
+    if (p == drop) return;
+    if ((p[0] & SOF_HDA_SD_CTL_DMA_RESET) && v == 0 && replacement_bdl)
+        writel(replacement_bdl,p+SOF_HDA_ADSP_REG_SD_BDLPL);
+    p[0]=(UCHAR)v;
+    p[1]=(UCHAR)(v>>8);
+    p[2]=(UCHAR)(v>>16);
 }
 static void KeStallExecutionProcessor(unsigned us) { assert(us == 10); }
 #define WdfDmaDirectionReadFromDevice 1
@@ -180,8 +191,33 @@ int main(void) {
     assert(SofAuditColdBootOwnership(&c,&stage,&index)==STATUS_DEVICE_BUSY);
     assert(!strcmp(stage,"boot descriptor configuration") && index==1);
     writew(0,bar+0xa0+SOF_HDA_ADSP_REG_SD_FORMAT);
+    const struct { unsigned offset, value; const char *description; } configuration[] = {
+        {0x82,0x04,"CTL=0x040000 (masked=0x040000)"},
+        {0x83,0x10,"STS=0x10 (W1C=0x10)"},
+        {0x88,0x80,"CBL=0x00000080"},
+        {0x8c,0x01,"LVI=0x0001"},
+        {0x92,0x40,"FMT=0x0040"},
+    };
+    for (unsigned i=0;i<sizeof(configuration)/sizeof(configuration[0]);++i) {
+        unsigned offset=configuration[i].offset;
+        bar[offset]=(UCHAR)configuration[i].value;
+        assert(SofAuditColdBootOwnership(&c,&stage,&index)==STATUS_DEVICE_BUSY);
+        assert(!strcmp(stage,"boot descriptor configuration") && index==0);
+        assert(strstr(last_breadcrumb,"Boot SD0 ") && strstr(last_breadcrumb,configuration[i].description));
+        assert(bar[offset]==configuration[i].value);
+        bar[offset]=0;
+    }
+    bar[0x83]=0xff;
+    assert(SofAuditColdBootOwnership(&c,&stage,&index)==STATUS_DEVICE_NOT_READY);
+    assert(strstr(last_breadcrumb,"STS=0xff"));
+    bar[0x82]=0x08; bar[0x83]=0x20; /* DIR and read-only FIFO Ready */
     assert(SofAuditColdBootOwnership(&c,&stage,&index)==STATUS_SUCCESS);
     assert(!strcmp(stage,"complete") && index==MAXULONG);
+    bar[0x82]=0; bar[0x83]=0;
+    writel(SOF_HDA_PPCTL_GPROCEN|8u,bar+0x204);
+    assert(SofAuditColdBootOwnership(&c,&stage,&index)==STATUS_DEVICE_BUSY);
+    assert(!strcmp(stage,"processing routes") && readl(bar+0x204)==(SOF_HDA_PPCTL_GPROCEN|8u));
+    writel(0,bar+0x204);
     assert(SofAcquireBootProcessing(&c)==0 && c.BootPpBitsAdded==SOF_HDA_PPCTL_GPROCEN);
     assert(readl(bar+0x204)==SOF_HDA_PPCTL_GPROCEN);
     c.BootIntBitsAdded=1u<<31; writel(c.BootIntBitsAdded|2,bar+SOF_HDA_INTCTL);
@@ -229,6 +265,24 @@ int main(void) {
         assert(d.Published && frees==0);
         poison_ctl_read=0;
         assert(SofStopIccmaxDma(&c,&d)==0 && frees==2);
+    }
+    /* A replacement during reset is never cleared, and an unreadable
+       final status retains the pair even after zero BDL readback. */
+    {
+        SOF_ICCMAX_DMA d={0};
+        memset(bar,0,sizeof(bar)); drop=NULL; allocs=frees=starts=0;
+        assert(SofStartIccmaxDma(&c,&d)==0);
+        replacement_bdl=0xa000;
+        assert(SofStopIccmaxDma(&c,&d)==STATUS_DEVICE_NOT_READY);
+        assert(d.Published && !frees && readl(bar+0x98)==replacement_bdl);
+        replacement_bdl=0; writel(8192,bar+0x98);
+        status_after_ack=0xff;
+        assert(SofStopIccmaxDma(&c,&d)==STATUS_DEVICE_NOT_READY);
+        assert(d.Published && !frees && readl(bar+0x98)==0);
+        bar[0x83]=0; status_after_ack=0x10;
+        assert(SofStopIccmaxDma(&c,&d)==STATUS_IO_DEVICE_ERROR);
+        assert(!d.Published && frees==2);
+        status_after_ack=0;
     }
     {
         SOF_ICCMAX_DMA d={0};

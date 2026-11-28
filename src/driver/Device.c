@@ -787,12 +787,15 @@ SofEvtDeviceReleaseHardware(
 
     ctx->WdfInterrupt = NULL; /* KMDF owns deletion after this callback. */
     ctx->IsMsi = FALSE;
-    ctx->IrqMaskNeeded = FALSE;
+    /* Revoke detach confirmation before the original MMIO mapping goes
+     * away. Keep any outstanding slot and IRQ ownership as failure evidence. */
+    SofInvalidateDmaPublicationGate(ctx);
+    ctx->HardwarePrepared = FALSE;
     SofUnmapPreparedBars(ctx);
 
-    ctx->HardwarePrepared = FALSE;
     if (ctx->BootDmaStopUnconfirmed || ctx->DspNeedsPowerDown ||
-        ctx->BootPpBitsAdded || ctx->BootIntBitsAdded || SofDmaPublishedSlots(ctx))
+        ctx->IrqMaskNeeded || ctx->BootPpBitsAdded || ctx->BootIntBitsAdded ||
+        SofDmaPublishedSlots(ctx))
         return STATUS_DEVICE_NOT_READY;
     return status;
 #endif

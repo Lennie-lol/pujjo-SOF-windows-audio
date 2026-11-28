@@ -16,6 +16,8 @@ assert prep.index("interruptConfig.InterruptTranslated = interruptTranslated;") 
 assert prep.index("WdfInterruptCreate(") < prep.index("SofDiscoverHdaCaps(ctx)", prep.index("WdfInterruptCreate("))
 assert "SofUnmapPreparedBars(ctx);" in prep.split("PreparationFailed:", 1)[1]
 assert release.index("KeFlushQueuedDpcs()") < release.index("SofIpcCleanup(ctx)") < release.index("SofUnmapPreparedBars(ctx)", release.index("SofIpcCleanup(ctx)"))
+assert release.index("SofIpcCleanup(ctx)") < release.index("SofInvalidateDmaPublicationGate(ctx)") < release.rindex("SofUnmapPreparedBars(ctx)")
+assert "ctx->IrqMaskNeeded ||" in release and "ctx->IrqMaskNeeded = FALSE" not in release
 assert "SofPowerDownDsp(" not in release
 assert "ctx->BootDmaStopUnconfirmed || ctx->DspNeedsPowerDown" in release
 

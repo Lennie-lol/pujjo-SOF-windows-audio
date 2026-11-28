@@ -1328,6 +1328,11 @@ NTSTATUS SofRestoreBootController(_In_ PSOF_DEVICE_CONTEXT Ctx)
 }
 
 #ifdef PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT
+/* SDnCTL stream tag, traffic priority, stripe, interrupt enables, RUN and
+ * SRST. DIR is excluded. TP has an implementation-dependent reset value,
+ * so a TP-only rejection needs board evidence before changing admission. */
+#define SOF_BOOT_SD_CTL_AUDIT_MASK 0x00f7001fu
+
 /* Intel HD Audio rev 1.0a, section 3.3: audit all advertised stream
  * descriptors and the other bus-master engines before taking global DSP
  * processing ownership. This is a read-only idle snapshot, NOT a fence. */
@@ -1376,11 +1381,18 @@ static NTSTATUS SofAuditColdBootOwnership(PSOF_DEVICE_CONTEXT Ctx, const char **
             ULONG cbl = readl(regs + SOF_HDA_ADSP_REG_SD_CBL);
             ULONG lvi = readw(regs + SOF_HDA_ADSP_REG_SD_LVI);
             ULONG format = readw(regs + SOF_HDA_ADSP_REG_SD_FORMAT);
-            if (status == 0xffu || cbl == MAXULONG || lvi == 0xffffu || format == 0xffffu)
-                return STATUS_DEVICE_NOT_READY;
-            if ((ctl & 0x00f7001fu) || (status & SOF_HDA_CL_DMA_SD_INT_MASK) ||
-                cbl || lvi || format)
-                return STATUS_DEVICE_BUSY;
+            ULONG ctlBlocked = ctl & SOF_BOOT_SD_CTL_AUDIT_MASK;
+            ULONG statusBlocked = status & SOF_HDA_CL_DMA_SD_INT_MASK;
+            BOOLEAN available = status != 0xffu && cbl != MAXULONG &&
+                lvi != 0xffffu && format != 0xffffu && !SofDeviceRemoved(Ctx);
+            if (!available || ctlBlocked || statusBlocked || cbl || lvi || format) {
+                char message[256];
+                RtlStringCbPrintfA(message, sizeof(message),
+                    "[HDA] Boot SD%u CTL=0x%06x (masked=0x%06x) STS=0x%02x (W1C=0x%02x) CBL=0x%08x LVI=0x%04x FMT=0x%04x BDLPL=0x%08x BDLPU=0x%08x\n",
+                    slot, ctl, ctlBlocked, (ULONG)status, statusBlocked, cbl, lvi, format, low, high);
+                SofLogBreadcrumb(message);
+                return available ? STATUS_DEVICE_BUSY : STATUS_DEVICE_NOT_READY;
+            }
         }
     }
     if (Ctx->SpbCapOffset) {
@@ -1429,6 +1441,14 @@ static NTSTATUS SofAuditColdBootOwnership(PSOF_DEVICE_CONTEXT Ctx, const char **
     ULONG parked = HDA_DSP_ADSPCS_CRST_MASK(1) | HDA_DSP_ADSPCS_CSTALL_MASK(1);
     if ((core & parked) != parked)
         return STATUS_DEVICE_BUSY;
+    *Stage = "processing routes";
+    if (!Ctx->PpCapOffset ||
+        !pj_ipc4_mmio_span_valid(Ctx->Bar0Length, Ctx->PpCapOffset,
+            SOF_HDA_REG_PP_PPCTL + sizeof(ULONG)))
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    ULONG ppctl = readl(bar0 + Ctx->PpCapOffset + SOF_HDA_REG_PP_PPCTL);
+    if (ppctl == MAXULONG || SofDeviceRemoved(Ctx)) return STATUS_DEVICE_NOT_READY;
+    if (ppctl & SOF_DMA_SLOT_MASK) return STATUS_DEVICE_BUSY;
     *Stage = "complete";
     return STATUS_SUCCESS;
 }
@@ -1537,7 +1557,7 @@ static NTSTATUS SofStopAndDetachBootStream(PSOF_DEVICE_CONTEXT Ctx, PUCHAR Regis
     ctl = SofCodeLoaderReadControl(Registers);
     ULONG low = readl(Registers + SOF_HDA_ADSP_REG_SD_BDLPL);
     ULONG high = readl(Registers + SOF_HDA_ADSP_REG_SD_BDLPU);
-    if (ctl == MAXULONG || low == MAXULONG || high == MAXULONG ||
+    if (ctl == MAXULONG || low == MAXULONG || high == MAXULONG || SofDeviceRemoved(Ctx) ||
         ((low != Bdl->PhysicalAddress.LowPart || high != (ULONG)Bdl->PhysicalAddress.HighPart) &&
          (low || high || (ctl & (SOF_HDA_SD_CTL_DMA_START | SOF_HDA_SD_CTL_DMA_RESET)))))
         return STATUS_DEVICE_NOT_READY;
@@ -1571,14 +1591,29 @@ static NTSTATUS SofStopAndDetachBootStream(PSOF_DEVICE_CONTEXT Ctx, PUCHAR Regis
         KeStallExecutionProcessor(10);
     }
     if (attempt == 500u) return STATUS_IO_TIMEOUT;
+    /* Reset normally clears the base. Only clear a surviving address if
+     * it still matches this lease, and leave any replacement untouched. */
+    low = readl(Registers + SOF_HDA_ADSP_REG_SD_BDLPL);
+    high = readl(Registers + SOF_HDA_ADSP_REG_SD_BDLPU);
+    if (low == MAXULONG || high == MAXULONG || SofDeviceRemoved(Ctx))
+        return STATUS_DEVICE_NOT_READY;
+    if (low || high) {
+        if (low != Bdl->PhysicalAddress.LowPart || high != (ULONG)Bdl->PhysicalAddress.HighPart)
+            return STATUS_DEVICE_NOT_READY;
+        writel(0, Registers + SOF_HDA_ADSP_REG_SD_BDLPL);
+        writel(0, Registers + SOF_HDA_ADSP_REG_SD_BDLPU);
+    }
     WRITE_REGISTER_UCHAR(Registers + SOF_HDA_ADSP_REG_SD_STS, SOF_HDA_CL_DMA_SD_INT_MASK);
-    writel(0, Registers + SOF_HDA_ADSP_REG_SD_BDLPL);
-    writel(0, Registers + SOF_HDA_ADSP_REG_SD_BDLPU);
     if (!NT_SUCCESS(SofLoaderDmaAddressesMatch(Registers, 0, 0)))
         return STATUS_DEVICE_NOT_READY;
-    /* Check control again after address readback, not just before detachment. */
+    /* Require readable status and control after BDL readback. Late errors
+     * fail the transfer even when the descriptor can safely be retired. */
+    UCHAR finalStatus = READ_REGISTER_UCHAR(Registers + SOF_HDA_ADSP_REG_SD_STS);
+    if (finalStatus == 0xffu) return STATUS_DEVICE_NOT_READY;
+    *DmaStatus |= finalStatus & SOF_HDA_CL_DMA_SD_INT_MASK;
     ctl = SofCodeLoaderReadControl(Registers);
-    if (ctl == MAXULONG || (ctl & (SOF_HDA_SD_CTL_DMA_START | SOF_HDA_SD_CTL_DMA_RESET)))
+    if (ctl == MAXULONG || (ctl & (SOF_HDA_SD_CTL_DMA_START | SOF_HDA_SD_CTL_DMA_RESET)) ||
+        SofDeviceRemoved(Ctx))
         return STATUS_DEVICE_NOT_READY;
     return STATUS_SUCCESS;
 }
