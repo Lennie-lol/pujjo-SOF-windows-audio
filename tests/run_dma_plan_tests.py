@@ -295,7 +295,7 @@ assert timer.index("flags & SOF_HDA_PERIOD_COMPLETE") < timer.index("SofWaveRtSi
 stop = wave.split("NTSTATUS SofWaveRtStopHdaStream(",1)[1].split("\n}",1)[0]
 assert "SOF_HDA_SD_CTL_DMA_START, 0" in stop
 reset = wave.split("NTSTATUS SofWaveRtResetHdaStream(",1)[1].split("\n}",1)[0]
-assert reset.index("SofWaveRtStopHdaStream") < reset.index("SofWaveRtSetHdaControl(regs, SOF_HDA_SD_CTL_DMA_RESET, SOF_HDA_SD_CTL_DMA_RESET)")
+assert reset.index("SofWaveRtStopHdaStream") < reset.index("SofWaveRtSetHdaControl(regs, SOF_HDA_SD_CTL_DMA_RESET, SOF_HDA_SD_CTL_DMA_RESET, FALSE)")
 assert reset.index("if (NT_SUCCESS(status))") < reset.index("writel(0, regs + SOF_HDA_ADSP_REG_SD_BDLPL)") < reset.index("Stream->RingAllocation.Published = FALSE;")
 assert free.index("stopped = NT_SUCCESS(resetStatus)") < free.index("if (stopped)") < free.index("SofFreeDmaBuffer")
 assert "NTSTATUS status = ValidateFormat(Format, m_format);" in (root/"src/driver/PortClsAdapter.cpp").read_text()

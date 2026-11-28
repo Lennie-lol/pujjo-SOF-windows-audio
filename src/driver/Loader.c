@@ -405,7 +405,7 @@ static VOID SofReleaseUnpublishedMdlDma(PDMA_ADAPTER Adapter, SOF_MDL_DMA_BUFFER
 {
     if (Buffer->MappingCreated) {
         Adapter->DmaOperations->FreeCommonBuffer(Adapter, Buffer->MappedBytes,
-            Buffer->LogicalAddress, Buffer->SystemAddress, TRUE);
+            Buffer->LogicalAddress, Buffer->SystemAddress, FALSE);
         Buffer->MappingCreated = FALSE;
     }
     /* MmAllocatePagesForMdlEx pages and MDL are ours, not HAL's.
@@ -436,10 +436,11 @@ static NTSTATUS SofAllocateUnpublishedMdlDma(PDMA_ADAPTER Adapter, ULONG Bytes,
 
     Buffer->MappedBytes = (ULONG)ROUND_TO_PAGES(Bytes);
     high.QuadPart = Dma64 ? MAXLONGLONG : MAXULONG;
-    /* Contiguous backing permits testing even without DMA remapping. Never
-     * treat PFNs or the CPU address as a device-visible logical address. */
+    /* HDA TP can select non-snooped DMA. Request noncached backing and
+     * use one noncached system mapping for all CPU access to these pages.
+     * Contiguous backing also permits operation without DMA remapping. */
     Buffer->Pages = MmAllocatePagesForMdlEx(low, high, skip, Buffer->MappedBytes,
-        MmCached, MM_ALLOCATE_FULLY_REQUIRED | MM_ALLOCATE_REQUIRE_CONTIGUOUS_CHUNKS);
+        MmNonCached, MM_ALLOCATE_FULLY_REQUIRED | MM_ALLOCATE_REQUIRE_CONTIGUOUS_CHUNKS);
     status = STATUS_INSUFFICIENT_RESOURCES;
     if (!Buffer->Pages) goto Failed;
     if (MmGetMdlByteCount(Buffer->Pages) != Buffer->MappedBytes ||
@@ -447,8 +448,8 @@ static NTSTATUS SofAllocateUnpublishedMdlDma(PDMA_ADAPTER Adapter, ULONG Bytes,
         status = STATUS_INVALID_BUFFER_SIZE;
         goto Failed;
     }
-    Buffer->SystemAddress = MmGetSystemAddressForMdlSafe(Buffer->Pages,
-        NormalPagePriority | MdlMappingNoExecute);
+    Buffer->SystemAddress = MmMapLockedPagesSpecifyCache(Buffer->Pages, KernelMode,
+        MmNonCached, NULL, FALSE, NormalPagePriority | MdlMappingNoExecute);
     if (!Buffer->SystemAddress) goto Failed;
     status = Adapter->DmaOperations->CreateCommonBufferFromMdl(Adapter, Buffer->Pages,
         NULL, 0, &Buffer->LogicalAddress);
@@ -470,9 +471,8 @@ Failed:
     return status;
 }
 
-/* Use the same allocation primitive that passed the physical v9.2 probe.
- * Only this wrapper has permission to populate a production descriptor;
- * the candidate firmware entrypoint itself remains compile-time blocked. */
+/* The ROM and DMIC paths use the noncached, MDL-backed allocator.
+ * A published mapping still requires independent DMA lifetime qualification. */
 NTSTATUS SofAllocateOwnedDmaBuffer(PSOF_DEVICE_CONTEXT Ctx, ULONG Size,
     WDF_DMA_DIRECTION Direction, PSOF_DMA_BUFFER DmaBuf)
 {
@@ -906,8 +906,7 @@ SofConfigureCodeLoaderDma(
     bdl[1].Size = plan.second.length;
     bdl[1].Ioc = 0;
 
-    /* Order payload and BDL writes before MMIO publication. This barrier
-     * does not provide cache maintenance for non-snooped traffic. */
+    /* Order the noncached payload and BDL writes before MMIO publication. */
     KeMemoryBarrier();
 
     /*
@@ -916,12 +915,12 @@ SofConfigureCodeLoaderDma(
      */
     ctl = SofCodeLoaderReadControl(streamRegs);
     if (ctl == MAXULONG) return STATUS_DEVICE_NOT_READY;
-    if (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) return STATUS_NOT_SUPPORTED;
     if ((ctl & (SOF_HDA_SD_CTL_DMA_START | SOF_HDA_SD_CTL_DMA_RESET)) ||
         readl(streamRegs + SOF_HDA_ADSP_REG_SD_BDLPL) != 0 ||
         readl(streamRegs + SOF_HDA_ADSP_REG_SD_BDLPU) != 0)
         return STATUS_DEVICE_BUSY;
-    SofCodeLoaderWriteControl(streamRegs, SOF_HDA_SD_CTL_DMA_RESET);
+    SofCodeLoaderWriteControl(streamRegs,
+        (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) | SOF_HDA_SD_CTL_DMA_RESET);
     for (timeout = 0; timeout < 500u; ++timeout) {
         ctl = SofCodeLoaderReadControl(streamRegs);
         if (ctl == 0xFFFFFFFFu) return STATUS_DEVICE_NOT_READY;
@@ -939,7 +938,7 @@ SofConfigureCodeLoaderDma(
     }
     if (timeout == 500u || (ctl & SOF_HDA_SD_CTL_DMA_START))
         return STATUS_IO_TIMEOUT;
-    if (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) return STATUS_NOT_SUPPORTED;
+    ULONG priority = ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY;
 
     /* Snapshot the control registers before publishing an address to DMA.
      * An inaccessible capability must never become an all-ones write. */
@@ -987,7 +986,7 @@ SofConfigureCodeLoaderDma(
                          BdlDmaBuf->PhysicalAddress.HighPart);
 
     /* The ISR owns only DSP IPC. The loader polls stream status. */
-    ctl = StreamTag << 20;
+    ctl = priority | (StreamTag << 20);
     SofCodeLoaderWriteControl(streamRegs, ctl);
 
     /* Keep the controller/DSP IRQ route enabled and mask this stream. */
@@ -1669,8 +1668,6 @@ static NTSTATUS SofStartIccmaxDma(PSOF_DEVICE_CONTEXT Ctx, SOF_ICCMAX_DMA *Dma)
         readl(Dma->Registers + SOF_HDA_ADSP_REG_SD_BDLPL) != 0 ||
         readl(Dma->Registers + SOF_HDA_ADSP_REG_SD_BDLPU) != 0)
         return STATUS_DEVICE_BUSY;
-    /* The cached MDL-backed buffers have no non-snooped DMA contract. */
-    if (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) return STATUS_NOT_SUPPORTED;
     /* This capture slot is reserved for the workaround. Refuse stale
      * stream errors before publishing either common buffer. */
     UCHAR dmaStatus = READ_REGISTER_UCHAR(Dma->Registers + SOF_HDA_ADSP_REG_SD_STS);
@@ -1722,9 +1719,10 @@ static NTSTATUS SofStartIccmaxDma(PSOF_DEVICE_CONTEXT Ctx, SOF_ICCMAX_DMA *Dma)
     if (!NT_SUCCESS(status)) return status;
     if (!SofDmaPublicationGateOpen(Ctx)) return STATUS_DEVICE_NOT_READY;
     ctl = SofCodeLoaderReadControl(Dma->Registers);
-    if (ctl == MAXULONG) return STATUS_DEVICE_NOT_READY;
-    if (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) return STATUS_NOT_SUPPORTED;
-    SofCodeLoaderWriteControl(Dma->Registers, SOF_HDA_SD_CTL_DMA_START);
+    if (ctl == MAXULONG || (ctl & (SOF_HDA_SD_CTL_DMA_START | SOF_HDA_SD_CTL_DMA_RESET)))
+        return STATUS_DEVICE_NOT_READY;
+    SofCodeLoaderWriteControl(Dma->Registers,
+        (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) | SOF_HDA_SD_CTL_DMA_START);
     for (ULONG i = 0; i < 500u; ++i) {
         ctl = SofCodeLoaderReadControl(Dma->Registers);
         if (ctl == MAXULONG) return STATUS_DEVICE_NOT_READY;
@@ -2361,13 +2359,10 @@ SofStartFirmwareBoot(
     }
     {
         ULONG ctlVal = SofCodeLoaderReadControl(streamRegs);
-        if (ctlVal == 0xFFFFFFFFu || (ctlVal & SOF_HDA_SD_CTL_DMA_START)) {
+        if (ctlVal == 0xFFFFFFFFu ||
+            (ctlVal & (SOF_HDA_SD_CTL_DMA_START | SOF_HDA_SD_CTL_DMA_RESET))) {
             status = STATUS_DEVICE_NOT_READY;
             goto dma_unconfirmed;
-        }
-        if (ctlVal & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) {
-            status = STATUS_NOT_SUPPORTED;
-            goto stop_dma;
         }
         /* IRQs are still masked. Reject an incoming doorbell that arrived
          * during descriptor validation, before this image can execute. */

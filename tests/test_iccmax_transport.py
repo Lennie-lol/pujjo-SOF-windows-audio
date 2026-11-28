@@ -10,6 +10,8 @@ driver = Path(__file__).resolve().parents[1] / "src/driver"
 loader = (driver / "Loader.c").read_text()
 functions = loader[loader.index("static NTSTATUS SofLoaderDmaAddressesMatch("):
                    loader.index("static NTSTATUS SofQueryBootedFirmwareVersion(")]
+setup_start = loader.index("NTSTATUS\nSofConfigureCodeLoaderDma(")
+loader_setup = loader[setup_start:loader.index("\n}", setup_start) + 2]
 shim = r"""
 #include <assert.h>
 #include <stdint.h>
@@ -17,7 +19,8 @@ shim = r"""
 #include <string.h>
 #include "PujjoDmaPlan.h"
 typedef uint8_t UCHAR, BOOLEAN, *PUCHAR;
-typedef uint32_t ULONG;
+typedef uint32_t ULONG, *PULONG;
+typedef uint16_t *PUSHORT;
 typedef int NTSTATUS;
 #define MAXULONG UINT32_MAX
 #define VOID void
@@ -36,12 +39,19 @@ typedef int NTSTATUS;
 #define STATUS_NOT_SUPPORTED -7
 #define NT_SUCCESS(s) ((s) >= 0)
 #define _In_
+#define _Inout_
+#define _Out_opt_
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
 #define SOF_HDA_GCAP 0u
 #define SOF_HDA_GCTL 8u
 #define SOF_HDA_GCTL_RESET 1u
 #define SOF_HDA_INTCTL 32u
 #define SOF_HDA_PPCTL_GPROCEN (1u<<30)
+#define SOF_HDA_PPCTL_PIE (1u<<31)
+#define SOF_HDA_INT_GLOBAL_EN (1u<<31)
+#define SOF_HDA_INT_CTRL_EN (1u<<30)
+#define SOF_HDA_CL_STREAM_FORMAT 0x40u
+#define DbgPrintEx(...) ((void)0)
 #define HDA_DSP_REG_ADSPCS 4u
 #define HDA_DSP_ADSPCS_SPA_MASK(c) ((c)<<16)
 #define HDA_DSP_ADSPCS_CPA_MASK(c) ((c)<<24)
@@ -71,7 +81,12 @@ static void SofLogBreadcrumb(const char *s) { snprintf(last_breadcrumb, sizeof(l
 #define SOF_HDA_CL_DMA_SD_INT_MASK 0x1cu
 #define HDA_DSP_ADSPCS_CSTALL_MASK(c) ((c)<<8)
 typedef struct { ULONG AddrLow, AddrHigh, Size, Ioc; } BDL, *PSOF_INTEL_DSP_BDL;
-typedef struct { void *VirtualAddress, *CommonBuffer; struct {ULONG LowPart, HighPart;} PhysicalAddress; BOOLEAN Published; } SOF_DMA_BUFFER, *PSOF_DMA_BUFFER;
+typedef struct {
+    void *VirtualAddress, *CommonBuffer, *Mdl, *OwnedAdapter;
+    union { struct { ULONG LowPart, HighPart; }; unsigned long long QuadPart; } PhysicalAddress;
+    BOOLEAN Published;
+    ULONG Size;
+} SOF_DMA_BUFFER, *PSOF_DMA_BUFFER;
 typedef struct { PUCHAR Bar0VirtualAddress; ULONG Bar0Length, NumCaptureStreams,
     NumPlaybackStreams, PpCapOffset, SpbCapOffset, BootPpBitsAdded, BootIntBitsAdded;
     BOOLEAN Removed, DspNeedsPowerDown, BootDmaStopUnconfirmed, IrqMaskNeeded, AudioDmaFaulted;
@@ -95,6 +110,10 @@ static ULONG readl(PUCHAR p) { ULONG v; memcpy(&v,p,4); return v; }
 static void writel(ULONG v, PUCHAR p) { if (p != drop) memcpy(p,&v,4); }
 static unsigned readw(PUCHAR p) { uint16_t v; memcpy(&v,p,2); return v; }
 static void writew(uint16_t v, PUCHAR p) { if (p != drop) memcpy(p,&v,2); }
+#define READ_REGISTER_ULONG(p) readl((PUCHAR)(p))
+#define READ_REGISTER_USHORT(p) readw((PUCHAR)(p))
+#define WRITE_REGISTER_ULONG(p,v) writel(v,(PUCHAR)(p))
+#define WRITE_REGISTER_USHORT(p,v) writew(v,(PUCHAR)(p))
 static UCHAR READ_REGISTER_UCHAR(PUCHAR p) { return *p; }
 static void WRITE_REGISTER_UCHAR(PUCHAR p, UCHAR v) {
     if (p == drop) return;
@@ -184,22 +203,40 @@ int main(void) {
     assert(SofAuditColdBootOwnership(&c,&stage,&index)==STATUS_DEVICE_BUSY);
     assert(!strcmp(stage,"DSP core power"));
     writel(0x00000f0f,dsp+4);
-    /* Pujjo rev3 v14 read-only snapshot, including the actual stream counts. */
+    /* Pujjo rev3 v15 read-only snapshot, including both TP-set descriptors. */
     CTX physical = c;
     physical.NumCaptureStreams=7; physical.NumPlaybackStreams=9;
     physical.PpCapOffset=0x800; physical.SpbCapOffset=0x700;
     writew(0x9701,bar+SOF_HDA_GCAP);
     writel(0x40000000u,bar+0x804);
     writel(0x040000u,bar+0x80);
+    writel(0x040000u,bar+0x160);
     UCHAR before[sizeof(bar)]; memcpy(before,bar,sizeof(bar));
     assert(SofAuditColdBootOwnership(&physical,&stage,&index)==STATUS_SUCCESS);
     assert(!strcmp(stage,"complete") && index==MAXULONG);
     assert(strstr(last_breadcrumb,"Boot SD0 CTL=0x040000 (masked=0x000000) STS=0x00 (W1C=0x00) CBL=0x00000000 LVI=0x0000 FMT=0x0000 BDLPL=0x00000000 BDLPU=0x00000000"));
     assert(!memcmp(before,bar,sizeof(bar)) && readl(dsp+4)==0x00000f0f);
+    CTX loaderCtx = physical;
+    SOF_DMA_BUFFER fw = {.VirtualAddress=storage[0], .Mdl=storage[0],
+        .OwnedAdapter=&loaderCtx, .PhysicalAddress.QuadPart=0x1234000, .Size=PAGE_SIZE};
+    SOF_DMA_BUFFER list = {.VirtualAddress=storage[1], .Mdl=storage[1],
+        .OwnedAdapter=&loaderCtx, .PhysicalAddress.QuadPart=0x1235000, .Size=PAGE_SIZE};
+    ULONG loaderSlot;
+    assert(SofConfigureCodeLoaderDma(&loaderCtx,&fw,&list,1,&loaderSlot)==STATUS_SUCCESS);
+    assert(loaderSlot==7 && SofDmaPublishedSlots(&loaderCtx)==(1u<<7));
+    assert(readl(bar+0x160)==(1u<<20 | SOF_HDA_SD_CTL_TRAFFIC_PRIORITY));
+    assert(readl(bar+0x178)==list.PhysicalAddress.LowPart);
+    assert(storage[1][0].AddrLow==fw.PhysicalAddress.LowPart);
+    assert(storage[1][1].AddrLow==fw.PhysicalAddress.LowPart+PAGE_SIZE/2u);
+    /* Reset the mock registers before exercising the independent SD0 path. */
+    memcpy(bar,before,sizeof(bar));
     SOF_ICCMAX_DMA tpDma={0};
-    assert(SofStartIccmaxDma(&physical,&tpDma)==STATUS_NOT_SUPPORTED);
-    assert(!allocs && !tpDma.Published && !SofDmaPublishedSlots(&physical));
-    assert(!memcmp(before,bar,sizeof(bar)));
+    assert(SofStartIccmaxDma(&physical,&tpDma)==STATUS_SUCCESS);
+    assert(allocs==2 && tpDma.Published && SofDmaPublishedSlots(&physical)==1);
+    assert(readl(bar+0x80)==(SOF_HDA_SD_CTL_TRAFFIC_PRIORITY|SOF_HDA_SD_CTL_DMA_START));
+    assert(SofStopIccmaxDma(&physical,&tpDma)==STATUS_SUCCESS);
+    assert(frees==2 && !tpDma.Published && !SofDmaPublishedSlots(&physical));
+    assert(readl(bar+0x80)==SOF_HDA_SD_CTL_TRAFFIC_PRIORITY);
     /* TP cannot hide an owned BDL, reset or running descriptor. */
     writel(0x1000,bar+0x98);
     assert(SofAuditColdBootOwnership(&physical,&stage,&index)==STATUS_DEVICE_BUSY);
@@ -212,6 +249,7 @@ int main(void) {
     bar[0x80]=2;
     assert(SofAuditColdBootOwnership(&physical,&stage,&index)==STATUS_DEVICE_BUSY);
     bar[0x80]=0;
+    writel(0,bar+0x160);
     writel(0,bar+0x804);
     writew(0x1101,bar+SOF_HDA_GCAP);
     c.SpbCapOffset=0x300;
@@ -383,7 +421,7 @@ with tempfile.TemporaryDirectory() as temp:
     acquire = loader[loader.index("#define SOF_BOOT_SD_CTL_AUDIT_MASK"):
                      loader.index("/* Confirm both halves of the descriptor address")]
     retained = loader[loader.index("VOID SofRetainDmaPair("):loader.index("#if defined(PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT) && !defined(PUJJO_DSP_BOOT_DIAGNOSTIC)", loader.index("VOID SofRetryRetainedDma("))]
-    src.write_text(shim + ledger + restore + acquire + functions + retained + cases)
+    src.write_text(shim + ledger + restore + acquire + loader_setup + "\n" + functions + retained + cases)
     subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra",
                     "-Werror", *shlex.split(os.environ.get("CFLAGS", "")),
                     "-I", str(driver), str(src), str(driver / "PujjoDmaPlan.c"),

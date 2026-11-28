@@ -109,6 +109,8 @@ static BOOLEAN SofWaveRtCopyVoicePeriod(PSOF_WAVERT_STREAM Stream)
     ULONGLONG ticks = frames * Stream->CounterFrequency / PJ_DMIC_RATE;
     if (counter < ticks) return FALSE;
     ULONGLONG packetStart = counter - ticks;
+    /* Order the position observation before reading the noncached DMA ring. */
+    KeMemoryBarrier();
     const LONG *slots = (const LONG *)((PUCHAR)Stream->KernelBuffer + offset);
     SHORT *scratch = Stream->VoiceScratch;
     for (ULONG i = 0; i < period / 16u; ++i, slots += 4) {
@@ -1170,13 +1172,15 @@ VOID SofWaveRtSignalNotification(
  * @param[in] Stream Pointer to stream instance.
  */
 #ifdef _KERNEL_MODE
-static NTSTATUS SofWaveRtSetHdaControl(PUCHAR Regs, ULONG Mask, ULONG Value)
+static NTSTATUS SofWaveRtSetHdaControl(PUCHAR Regs, ULONG Mask, ULONG Value,
+    BOOLEAN NoncachedDma)
 {
     ULONG ctl;
     if (!Regs) return STATUS_DEVICE_NOT_READY;
     ctl = readl(Regs + SOF_HDA_ADSP_REG_SD_CTL);
     if (ctl == MAXULONG) return STATUS_DEVICE_NOT_READY;
-    if ((Value & SOF_HDA_SD_CTL_DMA_START) && (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY))
+    if (!NoncachedDma && (Value & SOF_HDA_SD_CTL_DMA_START) &&
+        (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY))
         return STATUS_NOT_SUPPORTED;
     /* SD_CTL shares the top byte with W1C SD_STS. */
     writel(((ctl & 0x00ffffffu) & ~Mask) | Value, Regs + SOF_HDA_ADSP_REG_SD_CTL);
@@ -1202,6 +1206,8 @@ NTSTATUS SofWaveRtConfigureHdaStream(_In_ PSOF_WAVERT_STREAM Stream)
 
     if (!regs || !Stream->DescriptorReserved || Stream->DescriptorPublished || !Stream->BdlPeriodCount)
         return STATUS_DEVICE_NOT_READY;
+    /* Only the owned loader allocator creates an MDL-backed DMA buffer. */
+    BOOLEAN noncachedDma = Stream->RingAllocation.Mdl && Stream->BdlAllocation.Mdl;
     ctx = Stream->DeviceContext;
     if (!SofDmaPublicationGateOpen(ctx)) return STATUS_DEVICE_NOT_READY;
     if (!ctx->PpCapOffset || ctx->PpCapOffset > ctx->Bar0Length ||
@@ -1220,7 +1226,8 @@ NTSTATUS SofWaveRtConfigureHdaStream(_In_ PSOF_WAVERT_STREAM Stream)
             readl(regs + SOF_HDA_ADSP_REG_SD_BDLPL) ||
             readl(regs + SOF_HDA_ADSP_REG_SD_BDLPU))
             return STATUS_DEVICE_BUSY;
-        if (descriptor & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) return STATUS_NOT_SUPPORTED;
+        if (!noncachedDma && (descriptor & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY))
+            return STATUS_NOT_SUPPORTED;
     }
     format = SofHdaComputeFormatWord(Stream->Format.SamplingFrequency,
         Stream->Format.ValidBitDepth, Stream->Format.ChannelsCount);
@@ -1232,13 +1239,13 @@ NTSTATUS SofWaveRtConfigureHdaStream(_In_ PSOF_WAVERT_STREAM Stream)
     Stream->RingAllocation.Published = TRUE;
     Stream->BdlAllocation.Published = TRUE;
     if (!SofDmaPublicationGateOpen(ctx)) return STATUS_DEVICE_NOT_READY;
-    status = SofWaveRtSetHdaControl(regs, SOF_HDA_SD_CTL_DMA_RESET, SOF_HDA_SD_CTL_DMA_RESET);
+    status = SofWaveRtSetHdaControl(regs, SOF_HDA_SD_CTL_DMA_RESET, SOF_HDA_SD_CTL_DMA_RESET, FALSE);
     if (!NT_SUCCESS(status)) return status;
-    status = SofWaveRtSetHdaControl(regs, SOF_HDA_SD_CTL_DMA_RESET | SOF_HDA_SD_CTL_DMA_START, 0);
+    status = SofWaveRtSetHdaControl(regs, SOF_HDA_SD_CTL_DMA_RESET | SOF_HDA_SD_CTL_DMA_START, 0, FALSE);
     if (!NT_SUCCESS(status)) return status;
     ctl = readl(regs + SOF_HDA_ADSP_REG_SD_CTL);
     if (ctl == MAXULONG) return STATUS_DEVICE_NOT_READY;
-    if (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) return STATUS_NOT_SUPPORTED;
+    if (!noncachedDma && (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY)) return STATUS_NOT_SUPPORTED;
 
     ctl = readl(ppctl);
     if (ctl == MAXULONG || !(ctl & SOF_HDA_PPCTL_GPROCEN) ||
@@ -1265,7 +1272,7 @@ NTSTATUS SofWaveRtConfigureHdaStream(_In_ PSOF_WAVERT_STREAM Stream)
         readw(regs + SOF_HDA_ADSP_REG_SD_FORMAT) != format)
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     return SofWaveRtSetHdaControl(regs, 0x00ffffffu & ~SOF_HDA_SD_CTL_TRAFFIC_PRIORITY,
-        Stream->StreamTag << 20);
+        Stream->StreamTag << 20, FALSE);
 #else
     UNREFERENCED_PARAMETER(Stream);
     return STATUS_SUCCESS;
@@ -1285,7 +1292,8 @@ NTSTATUS SofWaveRtStartHdaStream(_In_ PSOF_WAVERT_STREAM Stream)
         return STATUS_IO_DEVICE_ERROR;
     if (!SofDmaPublicationGateOpen(Stream->DeviceContext)) return STATUS_DEVICE_NOT_READY;
     return SofWaveRtSetHdaControl(SofWaveRtHdaDescriptor(Stream),
-        SOF_HDA_SD_CTL_DMA_START, SOF_HDA_SD_CTL_DMA_START);
+        SOF_HDA_SD_CTL_DMA_START, SOF_HDA_SD_CTL_DMA_START,
+        Stream->RingAllocation.Mdl && Stream->BdlAllocation.Mdl);
 #else
     UNREFERENCED_PARAMETER(Stream);
     return STATUS_SUCCESS;
@@ -1297,7 +1305,7 @@ NTSTATUS SofWaveRtStopHdaStream(_In_ PSOF_WAVERT_STREAM Stream)
 #ifdef _KERNEL_MODE
     if (!Stream->DescriptorPublished) return STATUS_SUCCESS;
     if (!SofDmaDetachLeaseOwned(Stream->DeviceContext, Stream->StreamIndex)) return STATUS_DEVICE_NOT_READY;
-    return SofWaveRtSetHdaControl(SofWaveRtHdaDescriptor(Stream), SOF_HDA_SD_CTL_DMA_START, 0);
+    return SofWaveRtSetHdaControl(SofWaveRtHdaDescriptor(Stream), SOF_HDA_SD_CTL_DMA_START, 0, FALSE);
 #else
     UNREFERENCED_PARAMETER(Stream);
     return STATUS_SUCCESS;
@@ -1321,9 +1329,9 @@ NTSTATUS SofWaveRtResetHdaStream(_In_ PSOF_WAVERT_STREAM Stream)
         return STATUS_DEVICE_NOT_READY;
     NTSTATUS status = SofWaveRtStopHdaStream(Stream);
     if (!NT_SUCCESS(status)) return status;
-    status = SofWaveRtSetHdaControl(regs, SOF_HDA_SD_CTL_DMA_RESET, SOF_HDA_SD_CTL_DMA_RESET);
+    status = SofWaveRtSetHdaControl(regs, SOF_HDA_SD_CTL_DMA_RESET, SOF_HDA_SD_CTL_DMA_RESET, FALSE);
     if (!NT_SUCCESS(status)) return status;
-    status = SofWaveRtSetHdaControl(regs, SOF_HDA_SD_CTL_DMA_RESET, 0);
+    status = SofWaveRtSetHdaControl(regs, SOF_HDA_SD_CTL_DMA_RESET, 0, FALSE);
     if (NT_SUCCESS(status)) {
         writel(0, regs + SOF_HDA_ADSP_REG_SD_BDLPL);
         writel(0, regs + SOF_HDA_ADSP_REG_SD_BDLPU);

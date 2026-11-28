@@ -46,7 +46,8 @@ struct _DMA_ADAPTER { DMA_OPERATIONS *DmaOperations; };
 #define PAGE_SIZE 4096u
 #define MAXULONG UINT32_MAX
 #define MAXLONGLONG INT64_MAX
-#define MmCached 1
+#define MmNonCached 0
+#define KernelMode 0
 #define MM_ALLOCATE_FULLY_REQUIRED 4
 #define MM_ALLOCATE_REQUIRE_CONTIGUOUS_CHUNKS 32
 #define NormalPagePriority 16
@@ -75,7 +76,7 @@ static PMDL MmAllocatePagesForMdlEx(PHYSICAL_ADDRESS lo,PHYSICAL_ADDRESS hi,
  PHYSICAL_ADDRESS skip,ULONG n,int cache,int flags) {
  ++attempts;
  assert(!lo.QuadPart && !skip.QuadPart && hi.QuadPart==(test64?INT64_MAX:UINT32_MAX));
- assert(cache==MmCached && flags==(MM_ALLOCATE_FULLY_REQUIRED|MM_ALLOCATE_REQUIRE_CONTIGUOUS_CHUNKS));
+ assert(cache==MmNonCached && flags==(MM_ALLOCATE_FULLY_REQUIRED|MM_ALLOCATE_REQUIRE_CONTIGUOUS_CHUNKS));
  assert(n && n%PAGE_SIZE==0);
  if(attempts==failAt && fault==1) return NULL;
  MDL *m=calloc(1,sizeof(*m)); assert(m && count<6);
@@ -88,7 +89,9 @@ static PMDL MmAllocatePagesForMdlEx(PHYSICAL_ADDRESS lo,PHYSICAL_ADDRESS hi,
 }
 static ULONG MmGetMdlByteCount(MDL *m) {return m->bytes;}
 static ULONG MmGetMdlByteOffset(MDL *m) {return m->offset;}
-static void *MmGetSystemAddressForMdlSafe(MDL *m,int flags) {
+static void *MmMapLockedPagesSpecifyCache(MDL *m,int mode,int cache,void *requested,
+ BOOLEAN bugcheck,int flags) {
+ assert(mode==KernelMode && cache==MmNonCached && !requested && !bugcheck);
  assert(flags==(NormalPagePriority|MdlMappingNoExecute));
  if(m->number==failAt && fault==5) return NULL;
  m->va=malloc(m->bytes); assert(m->va); return m->va;
@@ -106,7 +109,7 @@ static NTSTATUS create(PDMA_ADAPTER a,MDL *m,void *configs,ULONG n,PHYSICAL_ADDR
  out->QuadPart=address(m->number); m->mapped=1; ++totalMapped; return 0;
 }
 static void unmap(PDMA_ADAPTER a,ULONG n,PHYSICAL_ADDRESS logical,void *va,BOOLEAN cache) {
- assert(a && count && cache==TRUE);
+ assert(a && count && cache==FALSE);
  MDL *m=live[count-1];
  assert(m->mapped && n==m->bytes && va==m->va && logical.QuadPart==address(m->number));
  m->mapped=0; ++unmapped;

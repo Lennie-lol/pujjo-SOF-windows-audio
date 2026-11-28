@@ -248,5 +248,5 @@ assert stop.index('SofStopAndDetachBootStream(') < stop.index('dmaConfigured = F
 assert 'goto dma_unconfirmed;' in stop.split('SofStopAndDetachBootStream(',1)[1].split('dmaConfigured = FALSE;',1)[0]
 assert iccmax.index('SofStopAndDetachBootStream(Ctx, Dma->Registers, &Dma->Bdl, &dmaStatus)') < iccmax.index('Dma->Published = FALSE;')
 iccmax_start=loader.split('static NTSTATUS SofStartIccmaxDma(',1)[1].split('static NTSTATUS SofStopIccmaxDma(',1)[0]
-assert iccmax_start.index('SofLoaderDmaAddressesMatch(Dma->Registers,') < iccmax_start.index('SofCodeLoaderWriteControl(Dma->Registers, SOF_HDA_SD_CTL_DMA_START)')
+assert iccmax_start.index('SofLoaderDmaAddressesMatch(Dma->Registers,') < iccmax_start.index('SofCodeLoaderWriteControl(Dma->Registers,')
 print('PASS: loader and ICCMAX BDL publication and detachment readback')

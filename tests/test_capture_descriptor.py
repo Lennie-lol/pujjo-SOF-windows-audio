@@ -58,7 +58,7 @@ typedef struct { Device *DeviceContext; int DescriptorReserved,DescriptorPublish
  ULONG BdlPeriodCount, StreamIndex, BufferSizeBytes, StreamTag;
  struct {ULONG SamplingFrequency,ValidBitDepth,ChannelsCount;} Format;
  struct {ULONG LowPart,HighPart;} BdlPhysicalAddress;
- struct {int Published;} RingAllocation,BdlAllocation;
+ struct {int Published, Mdl;} RingAllocation,BdlAllocation;
  int StreamProcessingAdded;
 } Stream,*PSOF_WAVERT_STREAM;
 static unsigned char bar[256];
@@ -92,6 +92,14 @@ int main(void) {
  assert(SofWaveRtConfigureHdaStream(&s)==STATUS_NOT_SUPPORTED);
  assert(!writes && !s.DescriptorPublished && !SofDmaPublishedSlots(&d));
  assert(bar[2]==4);
+ s.RingAllocation.Mdl=1;
+ assert(SofWaveRtConfigureHdaStream(&s)==STATUS_NOT_SUPPORTED && !writes);
+ s.BdlAllocation.Mdl=1;
+ assert(SofWaveRtConfigureHdaStream(&s)==0 && (bar[2]&4));
+ assert(SofWaveRtSetHdaControl(bar, SOF_HDA_SD_CTL_DMA_START,
+    SOF_HDA_SD_CTL_DMA_START,TRUE)==0 && (bar[2]&4));
+ assert(SofWaveRtResetHdaStream(&s)==0 && (bar[2]&4));
+ s.RingAllocation.Mdl=s.BdlAllocation.Mdl=0;
  bar[2]=0;
  for(unsigned i=0;i<sizeof(offsets)/sizeof(offsets[0]);++i) {
    writel(SOF_HDA_PPCTL_GPROCEN|4u,bar+132);
@@ -118,7 +126,7 @@ int main(void) {
  assert(SofWaveRtConfigureHdaStream(&s)==0 && s.DescriptorPublished);
  bar[2]|=4; writes=0;
  assert(SofWaveRtSetHdaControl(bar, SOF_HDA_SD_CTL_DMA_START,
-    SOF_HDA_SD_CTL_DMA_START)==STATUS_NOT_SUPPORTED && !writes);
+    SOF_HDA_SD_CTL_DMA_START,FALSE)==STATUS_NOT_SUPPORTED && !writes);
  assert(bar[2]&4);
  late_fault=1;
  assert(SofWaveRtResetHdaStream(&s)<0 && s.DescriptorPublished);
