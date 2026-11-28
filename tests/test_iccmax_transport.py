@@ -342,9 +342,9 @@ int main(void) {
 with tempfile.TemporaryDirectory() as temp:
     src = Path(temp) / "iccmax.c"
     exe = Path(temp) / ("iccmax.exe" if os.name == "nt" else "iccmax")
-    restore = loader[loader.index("NTSTATUS SofRestoreBootController("):
-                     loader.index("#ifdef PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT\n/* Intel HD Audio rev 1.0a")]
-    acquire = loader[loader.index("static NTSTATUS SofAuditColdBootOwnership("):
+    restore_start = loader.index("NTSTATUS SofRestoreBootController(")
+    restore = loader[restore_start:loader.index("\n}", restore_start)+2] + "\n"
+    acquire = loader[loader.index("#define SOF_BOOT_SD_CTL_AUDIT_MASK"):
                      loader.index("/* Confirm both halves of the descriptor address")]
     retained = loader[loader.index("VOID SofRetainDmaPair("):loader.index("#if defined(PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT) && !defined(PUJJO_DSP_BOOT_DIAGNOSTIC)", loader.index("VOID SofRetryRetainedDma("))]
     src.write_text(shim + ledger + restore + acquire + functions + retained + cases)
