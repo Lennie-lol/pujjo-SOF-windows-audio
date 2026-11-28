@@ -142,7 +142,10 @@ typedef int NTSTATUS;
 #define HDA_DSP_REG_ADSPCS 4u
 typedef struct { int IsAce; } HW;
 typedef struct { HW *HwDesc; void *Bar4VirtualAddress; ULONG Bar4Length; } CTX, *PSOF_DEVICE_CONTEXT;
-static ULONG reg, pending, delay, reads, writes, stall_calls, vanish, stuck;
+static ULONG reg, pending, delay, reads, writes, stall_calls, vanish, stuck, remove_at_read;
+static bool SofDeviceRemoved(CTX *ctx) {
+    return ctx && remove_at_read && reads >= remove_at_read;
+}
 static int pj_ipc4_mmio_span_valid(ULONG size, ULONG offset, ULONG bytes) {
     return offset <= size && bytes <= size-offset;
 }
@@ -158,7 +161,7 @@ static void SofDspWrite32(void *base, ULONG off, ULONG value) {
     ++writes; pending=value; if (!stuck) delay=3;
 }
 static void KeStallExecutionProcessor(ULONG us) { assert(us==10u);++stall_calls; }
-static void init(ULONG value) {reg=value;pending=delay=reads=writes=stall_calls=vanish=stuck=0;}
+static void init(ULONG value) {reg=value;pending=delay=reads=writes=stall_calls=vanish=stuck=remove_at_read=0;}
 '''
 cases = r'''
 int main(void) {
@@ -168,6 +171,8 @@ int main(void) {
     init(0x201); assert(SofCavsCoreTransition(&ctx,1,1,0x200,0x200)==0 && writes==0);
     init(UINT32_MAX); assert(SofCavsCoreTransition(&ctx,1,1,0,0)==STATUS_DEVICE_NOT_READY && writes==0);
     init(0); vanish=2; assert(SofCavsCoreTransition(&ctx,1,1,0,0)==STATUS_DEVICE_NOT_READY && writes==1);
+    init(0); remove_at_read=1; assert(SofCavsCoreTransition(&ctx,1,1,0,0)==STATUS_DEVICE_NOT_READY && !writes);
+    init(0); remove_at_read=2; assert(SofCavsCoreTransition(&ctx,1,1,0,0)==STATUS_DEVICE_NOT_READY && writes==1 && reads==2);
     init(0); stuck=1; assert(SofCavsCoreTransition(&ctx,1,1,0,0)==STATUS_IO_TIMEOUT && stall_calls==5000 && writes==1);
     init(0); assert(SofCavsCoreTransition(&ctx,1,1,0x200,0x200)==STATUS_IO_TIMEOUT && writes==1);
     init(0); ctx.Bar4Length=7; assert(SofCavsCoreTransition(&ctx,1,1,0,0)==STATUS_INVALID_BUFFER_SIZE && !reads && !writes);

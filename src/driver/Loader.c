@@ -622,7 +622,7 @@ static NTSTATUS SofCavsCoreTransition(PSOF_DEVICE_CONTEXT Ctx,
     if (!pj_ipc4_mmio_span_valid(Ctx->Bar4Length, HDA_DSP_REG_ADSPCS, 4u))
         return STATUS_INVALID_BUFFER_SIZE;
     current = SofDspRead32(Ctx->Bar4VirtualAddress, HDA_DSP_REG_ADSPCS);
-    if (current == 0xFFFFFFFFu) return STATUS_DEVICE_NOT_READY;
+    if (current == 0xFFFFFFFFu || SofDeviceRemoved(Ctx)) return STATUS_DEVICE_NOT_READY;
     if ((current & mask) != value)
         SofDspWrite32(Ctx->Bar4VirtualAddress, HDA_DSP_REG_ADSPCS,
                      (current & ~mask) | value);
@@ -1386,14 +1386,15 @@ static NTSTATUS SofAuditColdBootOwnership(PSOF_DEVICE_CONTEXT Ctx, const char **
     if (Ctx->SpbCapOffset) {
         *Stage = "code-loader SPIB";
         *Index = capture;
-        ULONG control = Ctx->SpbCapOffset + SOF_HDA_REG_CL_SPBFIFO_SPBFCCTL;
-        ULONG credit = Ctx->SpbCapOffset + SOF_HDA_SPIB_BASE +
+        ULONG control = SOF_HDA_REG_CL_SPBFIFO_SPBFCCTL;
+        ULONG credit = SOF_HDA_SPIB_BASE +
             capture * SOF_HDA_SPIB_INTERVAL + SOF_HDA_SPIB_SPIB;
-        if (!pj_ipc4_mmio_span_valid(Ctx->Bar0Length, control, sizeof(ULONG)) ||
-            !pj_ipc4_mmio_span_valid(Ctx->Bar0Length, credit, sizeof(ULONG)))
+        if (Ctx->SpbCapOffset > Ctx->Bar0Length ||
+            !pj_ipc4_mmio_span_valid(Ctx->Bar0Length - Ctx->SpbCapOffset, control, sizeof(ULONG)) ||
+            !pj_ipc4_mmio_span_valid(Ctx->Bar0Length - Ctx->SpbCapOffset, credit, sizeof(ULONG)))
             return STATUS_DEVICE_CONFIGURATION_ERROR;
-        ULONG enables = readl(bar0 + control);
-        ULONG bytes = readl(bar0 + credit);
+        ULONG enables = readl(bar0 + Ctx->SpbCapOffset + control);
+        ULONG bytes = readl(bar0 + Ctx->SpbCapOffset + credit);
         if (enables == MAXULONG || bytes == MAXULONG)
             return STATUS_DEVICE_NOT_READY;
         if ((enables & (1u << capture)) || bytes)
@@ -1900,6 +1901,7 @@ SofStartFirmwareBoot(
         !pj_ipc4_mmio_span_valid(Ctx->Bar4Length, Ctx->HwDesc->HipcIdr, 4u) ||
         !pj_ipc4_mmio_span_valid(Ctx->Bar4Length, Ctx->HwDesc->HipcCtl, 4u) ||
         !pj_ipc4_mmio_span_valid(Ctx->Bar4Length, Ctx->HwDesc->HipcTdr, 4u) ||
+        !pj_ipc4_mmio_span_valid(Ctx->Bar4Length, HDA_DSP_REG_ADSPIC, 4u) ||
         !pj_ipc4_mmio_span_valid(Ctx->Bar4Length, HDA_DSP_REG_ADSPIS, 4u) ||
         !pj_ipc4_mmio_span_valid(Ctx->Bar4Length, Ctx->HwDesc->RomStatusReg, 4u) ||
         !pj_ipc4_mmio_span_valid(Ctx->Bar4Length, Ctx->HwDesc->RomErrorReg, 4u))

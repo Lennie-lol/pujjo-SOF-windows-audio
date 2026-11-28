@@ -42,6 +42,7 @@ typedef uint32_t ULONG;
 typedef int BOOLEAN, NTSTATUS;
 typedef void VOID;
 typedef struct { int HardwarePrepared, Removed, BootDmaStopUnconfirmed, AudioDmaFaulted;
+ int IpcLock, IpcFaulted, IpcTxBusy, FwState, RomBootShutdownComplete;
  volatile int32_t DmaPublicationState; } CTX, *PSOF_DEVICE_CONTEXT;
 #define TRUE 1
 #define FALSE 0
@@ -98,6 +99,36 @@ static NTSTATUS ZwFlushKey(void *k) {
 static void WdfRegistryClose(WDFKEY k) {assert(k==&persisted); ++closed;}
 #define SofLogBreadcrumb(s) ((void)(s))
 '''
+shutdown_fixture = r'''
+#define STATUS_DEVICE_REMOVED -3
+#define STATUS_DEVICE_PROTOCOL_ERROR -4
+#define SOF_FW_BOOT_COMPLETE 4
+#define NT_SUCCESS(status) ((status) >= 0)
+typedef int KIRQL;
+static int shutdown_mode, shutdown_stage;
+static BOOLEAN SofIpcDisableInterrupts(CTX *ctx) {
+ assert(!SofDmaPublicationGateOpen(ctx) && shutdown_stage++ == 0);
+ if (shutdown_mode == 1) ctx->IpcFaulted=TRUE; /* Fault during DPC drain. */
+ if (shutdown_mode == 2) ctx->Removed=TRUE;
+ return shutdown_mode != 3;
+}
+static void KeAcquireSpinLock(int *lock,KIRQL *irql) {(void)lock; *irql=0;}
+static void KeReleaseSpinLock(int *lock,KIRQL irql) {(void)lock; assert(irql==0);}
+static void SofIpcQuiesce(CTX *ctx) {
+ assert(shutdown_stage++ == 1); ctx->IpcFaulted=TRUE;
+}
+static NTSTATUS SofPowerDownDsp(CTX *ctx) {
+ assert(shutdown_stage++ == 2 && !ctx->Removed && !SofDmaPublishedSlots(ctx));
+ return shutdown_mode == 5 ? -5 : STATUS_SUCCESS;
+}
+static NTSTATUS SofRestoreBootController(CTX *ctx) {
+ assert(shutdown_stage++ == 3 && !ctx->Removed);
+ return shutdown_mode == 6 ? -6 : STATUS_SUCCESS;
+}
+static NTSTATUS finish_rom(CTX *ctx) {
+ KIRQL ipcIrql;
+ BOOLEAN ipcFaulted;
+''' + candidate + '\n}\n'
 cases = r'''
 static void reset(void) {
  /* Test fixture simulates a new driver image; production never resets. */
@@ -176,12 +207,24 @@ int main(void) {
  assert(SofClaimDmaPublication(&c,0)); SofInvalidateDmaPublicationGate(&c);
  assert(!SofDmaDetachLeaseOwned(&c,0) && !SofConfirmDmaDetached(&c,0));
  assert(SofDmaPublishedSlots(&c)==1 && !SofOpenDmaPublicationGate(&c));
+ const int shutdown_status[]={0,-4,-3,-2,-2,-5,-6};
+ const int shutdown_calls[]={4,4,2,2,2,3,4};
+ for (shutdown_mode=0; shutdown_mode<7; ++shutdown_mode) {
+   CTX attempt={.HardwarePrepared=1,.FwState=SOF_FW_BOOT_COMPLETE};
+   shutdown_stage=0;
+   assert(SofOpenDmaPublicationGate(&attempt));
+   if (shutdown_mode==4) assert(SofClaimDmaPublication(&attempt,0));
+   assert(finish_rom(&attempt)==shutdown_status[shutdown_mode]);
+   assert(shutdown_stage==shutdown_calls[shutdown_mode]);
+   assert(attempt.RomBootShutdownComplete==(shutdown_mode==0));
+   assert(!SofDmaPublicationGateOpen(&attempt));
+ }
  puts("PASS: durable journal fault matrix, 16 competing starts, duplicate slot, close/claim and surprise/detach races");
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
     src=Path(tmp)/"journal.c"; exe=Path(tmp)/("journal.exe" if os.name=="nt" else "journal")
-    src.write_text(shim+ledger+registry+journal+cases)
+    src.write_text(shim+ledger+registry+journal+shutdown_fixture+cases)
     subprocess.run([os.environ.get("CC","cc"),"-std=c11","-Wall","-Wextra","-Werror","-pthread",
                     *shlex.split(os.environ.get("CFLAGS","")),str(src),"-o",str(exe)],check=True,timeout=60)
     subprocess.run([str(exe)],check=True,timeout=20)
