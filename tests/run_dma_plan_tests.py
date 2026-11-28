@@ -204,7 +204,7 @@ assert "gctl == 0xFFFFFFFFu || !(gctl & SOF_HDA_GCTL_RESET)" in configure
 assert configure.count("for (timeout = 0; timeout < 500u; ++timeout)")==2
 assert configure.index("if (timeout == 500u) return STATUS_IO_TIMEOUT;") < configure.index("/* Only decouple")
 assert configure.index("if (timeout == 500u || (ctl & SOF_HDA_SD_CTL_DMA_START))") < configure.index("WRITE_REGISTER_ULONG((PULONG)(streamRegs + SOF_HDA_ADSP_REG_SD_BDLPL)")
-assert "ctl = StreamTag << 20;" in configure
+assert "ctl = priority | (StreamTag << 20);" in configure
 assert "bdl[1].Ioc = 0;" in configure
 assert "intctl & ~(1u << streamIndex)" in configure
 assert "SOF_HDA_DPIB_BASE + Stream->StreamIndex * SOF_HDA_DPIB_STRIDE" in wave

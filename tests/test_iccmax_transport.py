@@ -37,6 +37,7 @@ typedef int NTSTATUS;
 #define STATUS_IO_TIMEOUT -5
 #define STATUS_IO_DEVICE_ERROR -6
 #define STATUS_NOT_SUPPORTED -7
+#define STATUS_INVALID_PARAMETER -8
 #define NT_SUCCESS(s) ((s) >= 0)
 #define _In_
 #define _Inout_
@@ -80,7 +81,7 @@ static void SofLogBreadcrumb(const char *s) { snprintf(last_breadcrumb, sizeof(l
 #define SOF_HDA_SD_STS_DMA_ERRORS 0x18u
 #define SOF_HDA_CL_DMA_SD_INT_MASK 0x1cu
 #define HDA_DSP_ADSPCS_CSTALL_MASK(c) ((c)<<8)
-typedef struct { ULONG AddrLow, AddrHigh, Size, Ioc; } BDL, *PSOF_INTEL_DSP_BDL;
+typedef struct { ULONG AddrLow, AddrHigh, Size, Ioc; } SOF_INTEL_DSP_BDL, *PSOF_INTEL_DSP_BDL;
 typedef struct {
     void *VirtualAddress, *CommonBuffer, *Mdl, *OwnedAdapter;
     union { struct { ULONG LowPart, HighPart; }; unsigned long long QuadPart; } PhysicalAddress;
@@ -100,7 +101,7 @@ static int pj_ipc4_mmio_span_valid(ULONG length, ULONG offset, ULONG bytes) {
     return offset<=length && bytes<=length-offset;
 }
 static UCHAR bar[8192];
-static BDL storage[2][PAGE_SIZE/sizeof(BDL)];
+static SOF_INTEL_DSP_BDL storage[2][PAGE_SIZE/sizeof(SOF_INTEL_DSP_BDL)];
 static unsigned allocs, frees, starts, ctl_reads, poison_ctl_read;
 static ULONG replacement_bdl;
 static UCHAR status_after_ack;
@@ -117,7 +118,9 @@ static void writew(uint16_t v, PUCHAR p) { if (p != drop) memcpy(p,&v,2); }
 static UCHAR READ_REGISTER_UCHAR(PUCHAR p) { return *p; }
 static void WRITE_REGISTER_UCHAR(PUCHAR p, UCHAR v) {
     if (p == drop) return;
-    if (p == bar+0x83) *p = (*p & (UCHAR)~v) | status_after_ack; else *p=v;
+    if (p == bar+0x83) *p = (*p & (UCHAR)~v) | status_after_ack;
+    else if (p == bar+0x163) *p &= (UCHAR)~v;
+    else *p=v;
 }
 static ULONG SofCodeLoaderReadControl(PUCHAR p) {
     ++ctl_reads;
@@ -214,7 +217,7 @@ int main(void) {
     UCHAR before[sizeof(bar)]; memcpy(before,bar,sizeof(bar));
     assert(SofAuditColdBootOwnership(&physical,&stage,&index)==STATUS_SUCCESS);
     assert(!strcmp(stage,"complete") && index==MAXULONG);
-    assert(strstr(last_breadcrumb,"Boot SD0 CTL=0x040000 (masked=0x000000) STS=0x00 (W1C=0x00) CBL=0x00000000 LVI=0x0000 FMT=0x0000 BDLPL=0x00000000 BDLPU=0x00000000"));
+    assert(strstr(last_breadcrumb,"Boot SD7 CTL=0x040000 (masked=0x000000) STS=0x00 (W1C=0x00) CBL=0x00000000 LVI=0x0000 FMT=0x0000 BDLPL=0x00000000 BDLPU=0x00000000"));
     assert(!memcmp(before,bar,sizeof(bar)) && readl(dsp+4)==0x00000f0f);
     CTX loaderCtx = physical;
     SOF_DMA_BUFFER fw = {.VirtualAddress=storage[0], .Mdl=storage[0],

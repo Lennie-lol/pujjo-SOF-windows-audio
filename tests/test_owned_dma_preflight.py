@@ -7,10 +7,11 @@ import os, shlex, subprocess, tempfile
 root = Path(__file__).resolve().parents[1]
 loader = (root / "src/driver/Loader.c").read_text()
 start = loader.index("typedef struct _SOF_MDL_DMA_BUFFER")
-end = loader.index("/* Use the same allocation primitive", start)
+allocator = loader.index("static NTSTATUS SofAllocateUnpublishedMdlDma(", start)
+end = loader.index("\n}", allocator) + 2
 stage = loader.index("/* Exercise firmware, ICCMAX and capture pairs simultaneously")
 stage_end = loader.index("/* Inspect the exact PDO", stage)
-body = loader[start:end] + loader[stage:stage_end]
+body = loader[start:end] + "\n" + loader[stage:stage_end]
 guard = loader.index("#ifdef PUJJO_DMIC_DMA_PREFLIGHT", loader.index("static NTSTATUS SofVerifyAdlNIpc4Candidate"))
 assert start < end < guard < stage < stage_end
 assert "SofStageOwnedDmicBuffers" in loader[loader.index("NTSTATUS SofRunDmicDmaPreflight"):loader.index("/* Remove only bits raised")]

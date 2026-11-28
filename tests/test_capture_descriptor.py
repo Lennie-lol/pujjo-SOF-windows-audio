@@ -100,7 +100,7 @@ int main(void) {
     SOF_HDA_SD_CTL_DMA_START,TRUE)==0 && (bar[2]&4));
  assert(SofWaveRtResetHdaStream(&s)==0 && (bar[2]&4));
  s.RingAllocation.Mdl=s.BdlAllocation.Mdl=0;
- bar[2]=0;
+ memset(bar,0,sizeof(bar)); /* The mock does not zero configuration on SRST. */
  for(unsigned i=0;i<sizeof(offsets)/sizeof(offsets[0]);++i) {
    writel(SOF_HDA_PPCTL_GPROCEN|4u,bar+132);
    drop=bar+offsets[i];
