@@ -913,6 +913,8 @@ SofEvtDeviceD0Entry(
     if (!NT_SUCCESS(shutdownStatus)) return shutdownStatus;
     shutdownStatus = SofRestoreBootController(ctx);
     if (!NT_SUCCESS(shutdownStatus)) return shutdownStatus;
+    shutdownStatus = SofVerifyBootControllerIdle(ctx);
+    if (!NT_SUCCESS(shutdownStatus)) return shutdownStatus;
     if (SofDeviceRemoved(ctx)) return STATUS_DEVICE_REMOVED;
     if (ipcFaulted) return STATUS_DEVICE_PROTOCOL_ERROR;
     ctx->RomBootShutdownComplete = TRUE;

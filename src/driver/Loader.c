@@ -1433,6 +1433,22 @@ static NTSTATUS SofAuditColdBootOwnership(PSOF_DEVICE_CONTEXT Ctx, const char **
     return STATUS_SUCCESS;
 }
 
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+NTSTATUS SofVerifyBootControllerIdle(PSOF_DEVICE_CONTEXT Ctx)
+{
+    const char *stage;
+    ULONG index;
+    NTSTATUS status = SofAuditColdBootOwnership(Ctx, &stage, &index);
+    if (status != STATUS_SUCCESS) {
+        char message[128];
+        RtlStringCbPrintfA(message, sizeof(message),
+            "[ROM] Shutdown audit failed: stage=%s index=0x%08x status=0x%08x\n", stage, index, status);
+        SofLogBreadcrumb(message);
+    }
+    return status;
+}
+#endif
+
 #ifdef PUJJO_DMIC_ROM_PREFLIGHT
 /* Same audit as the future loader, with no call into its write path. */
 VOID SofLogColdBootReadiness(PSOF_DEVICE_CONTEXT Ctx)

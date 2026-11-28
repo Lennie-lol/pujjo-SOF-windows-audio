@@ -54,8 +54,9 @@ FW_CONFIG to compare all four version fields with the pinned image
 manifest. After IRQ masking and DPC drain it checks the boot epoch again,
 drains IPC users, verifies descriptor detachment and resets and powers
 down core 0 before checking controller restoration. The dirty journal
-continues to prevent replay. Boot failure also quiesces IPC before
-attempting power-down.
+continues to prevent replay. Before reporting success, the candidate
+repeats the cold-idle audit, including the powered state of every core.
+Boot failure also quiesces IPC before attempting power-down.
 
 CI stages a separate unsigned **Pujjo-v0.0.13.0-ROM-READINESS-UNSIGNED**
 diagnostic for acquiring the additional read-only descriptor, SPIB and

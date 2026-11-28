@@ -23,6 +23,7 @@ candidate = device_source.split("#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE",1)[1].spl
 assert candidate.index("SofCloseDmaPublicationGate") < candidate.index("SofIpcDisableInterrupts") < candidate.index("SofIpcQuiesce") < candidate.index("SofPowerDownDsp") < candidate.index("SofRestoreBootController") < candidate.index("return STATUS_SUCCESS")
 assert candidate.index("SofIpcDisableInterrupts") < candidate.index("ctx->FwState != SOF_FW_BOOT_COMPLETE") < candidate.index("SofIpcQuiesce")
 assert candidate.index("SofDmaPublishedSlots(ctx)") < candidate.index("SofPowerDownDsp")
+assert candidate.index("SofRestoreBootController") < candidate.index("SofVerifyBootControllerIdle") < candidate.index("ctx->RomBootShutdownComplete = TRUE")
 assert candidate.index("if (ipcFaulted)") < candidate.index("ctx->RomBootShutdownComplete = TRUE")
 for forbidden in ("SofPublishAudioChild", "SofPublishApprovedAnalogChildren", "WdfTimerStart"):
     assert forbidden not in candidate
@@ -125,6 +126,10 @@ static NTSTATUS SofRestoreBootController(CTX *ctx) {
  assert(shutdown_stage++ == 3 && !ctx->Removed);
  return shutdown_mode == 6 ? -6 : STATUS_SUCCESS;
 }
+static NTSTATUS SofVerifyBootControllerIdle(CTX *ctx) {
+ assert(shutdown_stage++ == 4 && !ctx->Removed);
+ return shutdown_mode == 7 ? -7 : STATUS_SUCCESS;
+}
 static NTSTATUS finish_rom(CTX *ctx) {
  KIRQL ipcIrql;
  BOOLEAN ipcFaulted;
@@ -207,9 +212,9 @@ int main(void) {
  assert(SofClaimDmaPublication(&c,0)); SofInvalidateDmaPublicationGate(&c);
  assert(!SofDmaDetachLeaseOwned(&c,0) && !SofConfirmDmaDetached(&c,0));
  assert(SofDmaPublishedSlots(&c)==1 && !SofOpenDmaPublicationGate(&c));
- const int shutdown_status[]={0,-4,-3,-2,-2,-5,-6};
- const int shutdown_calls[]={4,4,2,2,2,3,4};
- for (shutdown_mode=0; shutdown_mode<7; ++shutdown_mode) {
+ const int shutdown_status[]={0,-4,-3,-2,-2,-5,-6,-7};
+ const int shutdown_calls[]={5,5,2,2,2,3,4,5};
+ for (shutdown_mode=0; shutdown_mode<8; ++shutdown_mode) {
    CTX attempt={.HardwarePrepared=1,.FwState=SOF_FW_BOOT_COMPLETE};
    shutdown_stage=0;
    assert(SofOpenDmaPublicationGate(&attempt));
