@@ -10,7 +10,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 function Assert([bool]$OK, [string]$Why) { if (!$OK) { throw "Detection preflight FAILED: $Why" } }
-$thumb = '9B7476DECA7CA559F9B77CA9DEE19E38B9A9E9E5'
+$expectedSigners = @(
+    '9B7476DECA7CA559F9B77CA9DEE19E38B9A9E9E5' # v2: existing recovery packages
+    'EA64B79826F6CCDAFA619E4C3B4487C3427727B9' # v3: development signing SSD
+)
 $root = (Resolve-Path -LiteralPath $SubmissionDirectory).Path
 $m = Get-Content -LiteralPath (Join-Path $root 'sha256.json') -Raw | ConvertFrom-Json
 Assert ($m.Version -ceq '0.0.8.1' -and $m.Revision -eq $ExpectedRevision) 'Wrong version or revision'
@@ -45,13 +48,19 @@ if (!$SignedDirectory) {
     return
 }
 Assert ($SignToolPath -and (Test-Path -LiteralPath $SignToolPath -PathType Leaf)) 'SignTool is needed on the signing VM only'
+$bundleSigner = $null
 foreach ($spec in @(@{ Dir='parent'; Base='sof_dsp' },@{ Dir='child'; Base='pujjo_audio_detection' })) {
     $dir = Join-Path $SignedDirectory $spec.Dir
     Assert (@(Get-ChildItem -Force -LiteralPath $dir).Count -eq 3) "Unexpected signed file in $dir"
     $cat = Join-Path $dir ($spec.Base + '.cat')
     $sig = Get-AuthenticodeSignature -LiteralPath $cat
     Assert ($sig.Status -eq 'Valid') "Catalog invalid: $cat"
-    Assert ($sig.SignerCertificate.Thumbprint -eq $thumb) "Wrong signer: $cat"
+    Assert ($null -ne $sig.SignerCertificate -and $sig.SignerCertificate.Thumbprint -in $expectedSigners) "Wrong signer: $cat"
+    if ($null -eq $bundleSigner) {
+        $bundleSigner = $sig.SignerCertificate.Thumbprint
+    } else {
+        Assert ($sig.SignerCertificate.Thumbprint -eq $bundleSigner) 'Mixed development signers in detection bundle'
+    }
     & $SignToolPath verify /v /pa $cat
     Assert ($LASTEXITCODE -eq 0) "Catalog trust failure: $cat"
     foreach ($ext in @('inf','sys')) {
@@ -63,5 +72,5 @@ foreach ($spec in @(@{ Dir='parent'; Base='sof_dsp' },@{ Dir='child'; Base='pujj
         Assert ($LASTEXITCODE -eq 0) "Catalog membership failure: $file"
     }
 }
-Write-Host "PASS: both catalogs locally test-signed and members verified. Revision $ExpectedRevision."
+Write-Host "PASS: both catalogs locally test-signed and members verified. Revision $ExpectedRevision. Signer $bundleSigner."
 Write-Host 'Hardware enumeration and Microsoft release signing are separate gates. No device was changed.'

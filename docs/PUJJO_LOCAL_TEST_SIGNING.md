@@ -4,7 +4,7 @@ Current v0.0.7.0 scope: [native DMIC profile inspection](PUJJO_DMIC_PROFILE_V7.m
 Sign and verify only the exact CI submission from the corresponding revision. The
 physical v0.0.6.0 diagnostic remains the known-good fallback.
 
-Use Windows PowerShell on the controlled Chromebook. Obtain the original `Pujjo-DSP-boot-only-UNSIGNED-SUBMISSION` ZIP directly from the known successful PR #29 Release job. Extract it separately from the directory containing the locally signed CAT and the two unchanged CI members. Obtain the full checkout SHA from that build's checkout log (a PR merge SHA is possible). The manifest and notice in a user-supplied directory cannot authenticate their own origin.
+Use Windows PowerShell on the dedicated signing host for catalog verification, and on the controlled Chromebook for physical-board inspection. Obtain the original `Pujjo-DSP-boot-only-UNSIGNED-SUBMISSION` ZIP directly from the known successful PR #29 Release job. Extract it separately from the directory containing the locally signed CAT and the two unchanged CI members. Obtain the full checkout SHA from that build's checkout log (a PR merge SHA is possible). The manifest and notice in a user-supplied directory cannot authenticate their own origin.
 
 From the source checkout, set the paths below to the actual local paths. Supply Microsoft's installed Windows SDK SignTool. The script only reads the package, board and firmware.
 
@@ -17,7 +17,9 @@ $tool = Read-Host 'Full path to the installed Windows SDK signtool.exe'
 .\scripts\Verify-PujjoLocalDiagnostic.ps1 -SubmissionDirectory $ci -SignedPackageDirectory $signed -ExpectedRevision $revision -FirmwarePath $firmware -InspectLocalBoard -SignToolPath $tool
 ```
 
-Require the final local PASS. The inherited preflight prints its unsigned-submission status before the local checks run. An exception at any stage ends verification. The local checks require the trusted CAT signer thumbprint `9B7476DECA7CA559F9B77CA9DEE19E38B9A9E9E5`, successful SignTool Authenticode verification of the CAT, explicit membership of each member in that CAT, and byte-identical INF/SYS. For public releases the existing signed-package verifier still requires SignTool kernel policy for the CAT and both members. A self-signed local PASS cannot satisfy that gate.
+Require the final local PASS. The inherited preflight prints its unsigned-submission status before the local checks run. An exception at any stage ends verification. The local checks require trust in a CAT signer from the explicit development allowlist: v2 (`9B7476DECA7CA559F9B77CA9DEE19E38B9A9E9E5`) or v3 (`EA64B79826F6CCDAFA619E4C3B4487C3427727B9`), successful SignTool Authenticode verification of the CAT, explicit membership of each member in that CAT, and byte-identical INF/SYS. For public releases the existing signed-package verifier still requires SignTool kernel policy for the CAT and both members. A self-signed local PASS cannot satisfy that gate.
+
+Use v3 for new local test signatures; v2 remains accepted for existing recovery packages. The detection bundle verifier also requires its parent and child catalogs to use the same allowed signer. Keep private keys on the signing host or in an encrypted offline backup, and transfer only the public certificate and verified signed package to the test board. Older artifact copies of the local verifier may only recognize v2. Use the updated verifier from a trusted checkout with its matching sibling preflight script, retaining the original CI submission unchanged and checking the original build revision.
 
 ## Hardware review of PR #29 at 91e7ed7
 

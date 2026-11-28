@@ -42,23 +42,27 @@ try {
         }
         throw "Unexpected acceptance: $message"
     }
-    Verify
-    $trust = 'NotTrusted'
-    ExpectFailure 'pinned development certificate'
-    $trust = 'Valid'
+    foreach ($allowed in @('9B7476DECA7CA559F9B77CA9DEE19E38B9A9E9E5', 'EA64B79826F6CCDAFA619E4C3B4487C3427727B9')) {
+        $thumb = $allowed
+        $result = Verify | Out-String
+        if ($result -notmatch "Signer $thumb\.") { throw 'Actual signer not reported' }
+        $trust = 'NotTrusted'
+        ExpectFailure 'pinned development certificate'
+        $trust = 'Valid'
+        foreach ($name in 'sof_dsp.inf','sof_dsp.sys') {
+            $marker = Join-Path $root "$name.fail"
+            New-Item $marker -ItemType File | Out-Null
+            ExpectFailure "membership failed for $name"
+            Remove-Item -LiteralPath $marker
+            Add-Content (Join-Path $signed.FullName $name) 'tampered'
+            ExpectFailure "modified $name"
+            Copy-Item (Join-Path $ci.FullName $name) $signed.FullName -Force
+        }
+    }
     $thumb = '0' * 40
     ExpectFailure 'pinned development certificate'
-    $thumb = '9B7476DECA7CA559F9B77CA9DEE19E38B9A9E9E5'
-    foreach ($name in 'sof_dsp.inf','sof_dsp.sys') {
-        $marker = Join-Path $root "$name.fail"
-        New-Item $marker -ItemType File | Out-Null
-        ExpectFailure "membership failed for $name"
-        Remove-Item -LiteralPath $marker
-        Add-Content (Join-Path $signed.FullName $name) 'tampered'
-        ExpectFailure "modified $name"
-        Copy-Item (Join-Path $ci.FullName $name) $signed.FullName -Force
-    }
     # Verify the restored package and leave the native exit status at success.
+    $thumb = 'EA64B79826F6CCDAFA619E4C3B4487C3427727B9'
     Verify
     Write-Output 'PASS: local signing control-flow regressions'
 } finally {

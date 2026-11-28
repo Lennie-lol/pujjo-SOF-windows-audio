@@ -17,7 +17,10 @@ $ErrorActionPreference = 'Stop'
 # The sibling script's optional signed-package path always enforces /kp.
 & (Join-Path $PSScriptRoot 'Verify-PujjoDspBootDiagnostic.ps1') -SubmissionDirectory $SubmissionDirectory -ExpectedRevision $ExpectedRevision -FirmwarePath $FirmwarePath -InspectLocalBoard:$InspectLocalBoard -DmaPreflight:$DmaPreflight -RomPreflight:$RomPreflight
 
-$expectedSigner = '9B7476DECA7CA559F9B77CA9DEE19E38B9A9E9E5'
+$expectedSigners = @(
+    '9B7476DECA7CA559F9B77CA9DEE19E38B9A9E9E5' # v2: existing recovery packages
+    'EA64B79826F6CCDAFA619E4C3B4487C3427727B9' # v3: development signing SSD
+)
 $names = @('sof_dsp.inf', 'sof_dsp.sys', 'sof_dsp.cat')
 $entries = @(Get-ChildItem -LiteralPath $SignedPackageDirectory -Force)
 if ($entries.Count -ne $names.Count) { throw 'Unexpected signed package contents' }
@@ -36,8 +39,8 @@ foreach ($name in 'sof_dsp.inf','sof_dsp.sys') {
 $catalog = Join-Path $SignedPackageDirectory 'sof_dsp.cat'
 $signature = Get-AuthenticodeSignature -LiteralPath $catalog
 if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate -or
-    $signature.SignerCertificate.Thumbprint -ne $expectedSigner) {
-    throw 'Catalog must have a trusted signature from the pinned development certificate'
+    $signature.SignerCertificate.Thumbprint -notin $expectedSigners) {
+    throw 'Catalog must have a trusted signature from the pinned development certificate allowlist'
 }
 $tool = (Get-Item -LiteralPath $SignToolPath).FullName
 & $tool verify /pa /v $catalog
@@ -46,4 +49,4 @@ foreach ($name in 'sof_dsp.inf','sof_dsp.sys') {
     & $tool verify /pa /v /c $catalog (Join-Path $SignedPackageDirectory $name)
     if ($LASTEXITCODE -ne 0) { throw "Local catalog membership failed for $name" }
 }
-Write-Output "PASS: local test signature and membership only. Revision $ExpectedRevision. Signer $expectedSigner. Hardware review and Microsoft release signing are separate gates."
+Write-Output "PASS: local test signature and membership only. Revision $ExpectedRevision. Signer $($signature.SignerCertificate.Thumbprint). Hardware review and Microsoft release signing are separate gates."
