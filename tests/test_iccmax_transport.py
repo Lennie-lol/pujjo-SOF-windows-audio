@@ -240,6 +240,8 @@ int main(void) {
     assert(SofStopIccmaxDma(&physical,&tpDma)==STATUS_SUCCESS);
     assert(frees==2 && !tpDma.Published && !SofDmaPublishedSlots(&physical));
     assert(readl(bar+0x80)==SOF_HDA_SD_CTL_TRAFFIC_PRIORITY);
+    /* The fixture does not emulate SRST clearing LVI or CBL. */
+    memcpy(bar,before,sizeof(bar));
     /* TP cannot hide an owned BDL, reset or running descriptor. */
     writel(0x1000,bar+0x98);
     assert(SofAuditColdBootOwnership(&physical,&stage,&index)==STATUS_DEVICE_BUSY);
