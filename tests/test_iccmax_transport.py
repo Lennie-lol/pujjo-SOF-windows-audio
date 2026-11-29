@@ -92,11 +92,12 @@ typedef struct { PUCHAR Bar0VirtualAddress; ULONG Bar0Length, NumCaptureStreams,
     NumPlaybackStreams, PpCapOffset, SpbCapOffset, BootPpBitsAdded, BootIntBitsAdded;
     BOOLEAN Removed, DspNeedsPowerDown, BootDmaStopUnconfirmed, IrqMaskNeeded, AudioDmaFaulted;
     BOOLEAN HardwarePrepared;
-    volatile int32_t DmaPublicationState;
+    volatile int32_t DmaPublicationState, RomDmaAwaitingDrain;
     struct { SOF_DMA_BUFFER Data,Bdl; } RetainedDma[30];
     PUCHAR Bar4VirtualAddress; ULONG Bar4Length;
 } CTX, *PSOF_DEVICE_CONTEXT;
 static int SofDeviceRemoved(CTX *c) { return c->Removed; }
+void SofRetainDmaPair(CTX *, ULONG, PSOF_DMA_BUFFER, PSOF_DMA_BUFFER);
 static int pj_ipc4_mmio_span_valid(ULONG length, ULONG offset, ULONG bytes) {
     return offset<=length && bytes<=length-offset;
 }
@@ -164,6 +165,35 @@ int main(void) {
            .Bar4Length=sizeof(dsp),.NumCaptureStreams=1,
            .NumPlaybackStreams=1,.PpCapOffset=0x200,.HardwarePrepared=1};
     assert(SofOpenDmaPublicationGate(&c));
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    for (unsigned failure=0; failure<3; ++failure) {
+        CTX session=c;
+        SOF_ICCMAX_DMA d={0};
+        memset(bar,0,sizeof(bar)); allocs=frees=starts=0; drop=NULL;
+        assert(SofStartIccmaxDma(&session,&d)==0);
+        assert(session.RomDmaAwaitingDrain==1);
+        if (failure) drop=bar+0x80;
+        if (!failure) {
+            assert(SofStopIccmaxDma(&session,&d)==0);
+        } else {
+            assert(SofStopIccmaxDma(&session,&d)==STATUS_IO_TIMEOUT);
+            SofRetainDmaPair(&session,0,&d.Data,&d.Bdl);
+            drop=NULL;
+            if (failure==2) SofInvalidateDmaPublicationGate(&session);
+        }
+        SofRetryRetainedDma(&session);
+        assert(SofDmaPublishedSlots(&session)==(failure==2));
+        assert(!d.Data.VirtualAddress && !d.Bdl.VirtualAddress && !frees);
+        assert(session.RetainedDma[0].Data.VirtualAddress==storage[0]);
+        assert(session.RetainedDma[0].Bdl.VirtualAddress==storage[1]);
+        assert(!SofClaimDmaPublication(&session,0));
+        assert(session.RomDmaAwaitingDrain==1);
+        unsigned reads=ctl_reads;
+        SofRetryRetainedDma(&session);
+        assert(!frees && ctl_reads==reads);
+    }
+    return 0;
+#endif
     assert(SofAcquireBootProcessing(&c)==STATUS_DEVICE_NOT_READY); /* controller held in reset */
     writel(1,bar+SOF_HDA_GCTL);
     writew(0x1101,bar+SOF_HDA_GCAP);
@@ -427,9 +457,10 @@ with tempfile.TemporaryDirectory() as temp:
                      loader.index("/* Confirm both halves of the descriptor address")]
     retained = loader[loader.index("VOID SofRetainDmaPair("):loader.index("#if defined(PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT) && !defined(PUJJO_DSP_BOOT_DIAGNOSTIC)", loader.index("VOID SofRetryRetainedDma("))]
     src.write_text(shim + ledger + restore + acquire + loader_setup + "\n" + functions + retained + cases)
-    subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra",
+    for defines in ([], ["-DPUJJO_DMIC_ROM_BOOT_CANDIDATE"]):
+        subprocess.run([os.environ.get("CC", "cc"), *defines, "-std=c11", "-Wall", "-Wextra",
                     "-Werror", *shlex.split(os.environ.get("CFLAGS", "")),
                     "-I", str(driver), str(src), str(driver / "PujjoDmaPlan.c"),
                     "-o", str(exe)], check=True, timeout=60)
-    subprocess.run([str(exe)], check=True, timeout=10)
+        subprocess.run([str(exe)], check=True, timeout=10)
 print("PASS: ICCMAX descriptor geometry, restoration, error and buffer retention (host MMIO)")

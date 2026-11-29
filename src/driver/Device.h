@@ -260,6 +260,7 @@ typedef struct _SOF_DEVICE_CONTEXT {
      * potentially published slots; bit 30 is journal admission, bit 31
      * permanently closes this WDF-device generation. Never reset on resume. */
     volatile LONG       DmaPublicationState;
+    volatile LONG       RomDmaAwaitingDrain; /* One bit per exposed one-shot stream. */
 #ifdef PUJJO_DMIC_DMA_PREFLIGHT
     volatile LONG       PreflightBuffersCreated;
     volatile LONG       PreflightBuffersDestroyed;

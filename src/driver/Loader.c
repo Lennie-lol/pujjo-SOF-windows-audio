@@ -356,13 +356,24 @@ BOOLEAN SofClaimDmaPublication(PSOF_DEVICE_CONTEXT Ctx, ULONG Slot)
         Ctx->BootDmaStopUnconfirmed || Ctx->AudioDmaFaulted || SofDeviceRemoved(Ctx))
         return FALSE;
     bit = 1u << Slot;
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    /* The one-shot loader serializes stream use. Once claimed, this slot
+     * stays reserved even after its descriptor lease is retired. */
+    if (InterlockedCompareExchange(&Ctx->RomDmaAwaitingDrain, 0, 0) & (LONG)bit)
+        return FALSE;
+#endif
     for (;;) {
         state = (ULONG)InterlockedCompareExchange(&Ctx->DmaPublicationState, 0, 0);
         if ((state & (SOF_DMA_JOURNAL_OPEN | SOF_DMA_JOURNAL_CLOSED)) != SOF_DMA_JOURNAL_OPEN ||
             (state & bit)) return FALSE;
         if ((ULONG)InterlockedCompareExchange(&Ctx->DmaPublicationState,
-            (LONG)(state | bit), (LONG)state) == state)
+            (LONG)(state | bit), (LONG)state) == state) {
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+            /* Record the obligation before the caller can write the BDL. */
+            InterlockedOr(&Ctx->RomDmaAwaitingDrain, (LONG)bit);
+#endif
             return TRUE;
+        }
     }
 }
 
@@ -1741,8 +1752,12 @@ static NTSTATUS SofStopIccmaxDma(PSOF_DEVICE_CONTEXT Ctx, SOF_ICCMAX_DMA *Dma)
         status = SofStopAndDetachBootStream(Ctx, Dma->Registers, &Dma->Bdl, &dmaStatus);
         if (!NT_SUCCESS(status)) return status;
         if (!SofConfirmDmaDetached(Ctx, 0)) return STATUS_DEVICE_NOT_READY;
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+        SofRetainDmaPair(Ctx, 0, &Dma->Data, &Dma->Bdl);
+#else
         Dma->Data.Published = FALSE;
         Dma->Bdl.Published = FALSE;
+#endif
         Dma->Published = FALSE;
         if (dmaStatus & SOF_HDA_SD_STS_DMA_ERRORS) status = STATUS_IO_DEVICE_ERROR;
     }
@@ -1857,10 +1872,12 @@ VOID SofRetryRetainedDma(PSOF_DEVICE_CONTEXT Ctx)
         if (!NT_SUCCESS(SofStopAndDetachBootStream(Ctx, regs, bdl, &dmaStatus)) || SofDeviceRemoved(Ctx))
             continue;
         if (!SofConfirmDmaDetached(Ctx, slot)) continue;
+#ifndef PUJJO_DMIC_ROM_BOOT_CANDIDATE
         bdl->Published = FALSE;
         Ctx->RetainedDma[slot].Data.Published = FALSE;
         SofFreeDmaBuffer(Ctx, bdl);
         SofFreeDmaBuffer(Ctx, &Ctx->RetainedDma[slot].Data);
+#endif
     }
 #else
     UNREFERENCED_PARAMETER(Ctx);
@@ -2482,8 +2499,12 @@ stop_dma:
             status = STATUS_DEVICE_NOT_READY;
             goto dma_unconfirmed;
         }
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+        SofRetainDmaPair(Ctx, streamIndex, &fwDma, &bdlDma);
+#else
         fwDma.Published = FALSE;
         bdlDma.Published = FALSE;
+#endif
         if (NT_SUCCESS(status) && (dmaStatus & SOF_HDA_SD_STS_DMA_ERRORS))
             status = STATUS_IO_DEVICE_ERROR;
         dmaConfigured = FALSE;
