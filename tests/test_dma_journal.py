@@ -43,7 +43,7 @@ typedef uint32_t ULONG;
 typedef int BOOLEAN, NTSTATUS;
 typedef void VOID;
 typedef struct { int HardwarePrepared, Removed, BootDmaStopUnconfirmed, AudioDmaFaulted;
- int IpcLock, IpcFaulted, IpcTxBusy, FwState, RomBootShutdownComplete, RomDmaAwaitingDrain;
+ int IpcLock, IpcFaulted, IpcTxBusy, FwState, RomBootShutdownComplete, RomDmaAwaitingDrain, RomFlushPositionAwaitingDrain;
  volatile int32_t DmaPublicationState; } CTX, *PSOF_DEVICE_CONTEXT;
 #define TRUE 1
 #define FALSE 0
@@ -126,8 +126,12 @@ static NTSTATUS SofRestoreBootController(CTX *ctx) {
  assert(shutdown_stage++ == 3 && !ctx->Removed);
  return shutdown_mode == 6 ? -6 : STATUS_SUCCESS;
 }
-static NTSTATUS SofVerifyBootControllerIdle(CTX *ctx) {
+static NTSTATUS SofRomFlushHdaPipelines(CTX *ctx) {
  assert(shutdown_stage++ == 4 && !ctx->Removed);
+ return shutdown_mode == 9 ? -9 : STATUS_SUCCESS;
+}
+static NTSTATUS SofVerifyBootControllerIdle(CTX *ctx) {
+ assert(shutdown_stage++ == 5 && !ctx->Removed);
  return shutdown_mode == 7 ? -7 : STATUS_SUCCESS;
 }
 static NTSTATUS finish_rom(CTX *ctx) {
@@ -212,14 +216,15 @@ int main(void) {
  assert(SofClaimDmaPublication(&c,0)); SofInvalidateDmaPublicationGate(&c);
  assert(!SofDmaDetachLeaseOwned(&c,0) && !SofConfirmDmaDetached(&c,0));
  assert(SofDmaPublishedSlots(&c)==1 && !SofOpenDmaPublicationGate(&c));
- const int shutdown_status[]={0,-4,-3,-2,-2,-5,-6,-7,-2};
- const int shutdown_calls[]={5,5,2,2,2,3,4,5,5};
- for (shutdown_mode=0; shutdown_mode<9; ++shutdown_mode) {
+ const int shutdown_status[]={0,-4,-3,-2,-2,-5,-6,-7,-2,-9,-2};
+ const int shutdown_calls[]={6,6,2,2,2,3,4,6,6,5,6};
+ for (shutdown_mode=0; shutdown_mode<11; ++shutdown_mode) {
    CTX attempt={.HardwarePrepared=1,.FwState=SOF_FW_BOOT_COMPLETE};
    shutdown_stage=0;
    assert(SofOpenDmaPublicationGate(&attempt));
    if (shutdown_mode==4) assert(SofClaimDmaPublication(&attempt,0));
    if (shutdown_mode==8) attempt.RomDmaAwaitingDrain=0x81;
+   if (shutdown_mode==10) attempt.RomFlushPositionAwaitingDrain=1;
    assert(finish_rom(&attempt)==shutdown_status[shutdown_mode]);
    assert(shutdown_stage==shutdown_calls[shutdown_mode]);
    assert(attempt.RomBootShutdownComplete==(shutdown_mode==0));

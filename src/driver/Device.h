@@ -256,6 +256,10 @@ typedef struct _SOF_DEVICE_CONTEXT {
     ULONG               BootIntBitsAdded;
     ULONG               BootSpibBitsAdded; /* Credits/enables owned by boot setup. */
     BOOLEAN             RomBootShutdownComplete;
+    BOOLEAN             RomFlushPositionAwaitingDrain; /* Set before any DPBASE write; never retired by FSTS. */
+    BOOLEAN             RomFlushPositionProgrammed;
+    BOOLEAN             RomFlushAttempted;
+    BOOLEAN             RomFlushCompleted;
     BOOLEAN             BootDmaStopUnconfirmed;
     /* Atomic admission/descriptor ledger: bits 0..29 own published or
      * potentially published slots; bit 30 is journal admission, bit 31
@@ -274,6 +278,7 @@ typedef struct _SOF_DEVICE_CONTEXT {
         SOF_DMA_BUFFER Data;
         SOF_DMA_BUFFER Bdl;
     } RetainedDma[30];
+    SOF_DMA_BUFFER RomFlushPosition; /* Independent noncached position/flush target. */
 #endif
     ULONG               StreamDescriptorMask;
     ULONG               StreamTagMask[2];

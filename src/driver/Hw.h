@@ -195,6 +195,11 @@ typedef struct _SOF_DSP_HW_DESC {
 
 /** @brief Global Control Reset bit. Write 0 to enter reset; write 1 and poll to exit. */
 #define SOF_HDA_GCTL_RESET                  0x00000001
+#define SOF_HDA_GCTL_FLUSH                  0x00000002u
+#define SOF_HDA_GSTS                        0x10u
+#define SOF_HDA_GSTS_FLUSHED                0x0002u /* W1C */
+#define SOF_HDA_DPLBASE                     0x70u
+#define SOF_HDA_DPUBASE                     0x74u
 
 /** @brief Wake Status register (BAR0: 0x0E). Indicates codec or link wake events. */
 #define SOF_HDA_WAKESTS                     0x0E

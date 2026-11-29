@@ -307,6 +307,7 @@ NTSTATUS SofPowerDownDsp(
 NTSTATUS SofRestoreBootController(_In_ PSOF_DEVICE_CONTEXT Ctx);
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
 NTSTATUS SofVerifyBootControllerIdle(_In_ PSOF_DEVICE_CONTEXT Ctx);
+NTSTATUS SofRomFlushHdaPipelines(_In_ PSOF_DEVICE_CONTEXT Ctx);
 #endif
 #ifdef PUJJO_DMIC_ROM_PREFLIGHT
 VOID SofLogColdBootReadiness(PSOF_DEVICE_CONTEXT Ctx);

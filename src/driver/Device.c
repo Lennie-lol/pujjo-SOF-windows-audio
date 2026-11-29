@@ -838,7 +838,7 @@ SofEvtDeviceReleaseHardware(
 
     if (ctx->BootDmaStopUnconfirmed || ctx->DspNeedsPowerDown ||
         ctx->IrqMaskNeeded || ctx->BootPpBitsAdded || ctx->BootIntBitsAdded || ctx->BootSpibBitsAdded ||
-        SofDmaPublishedSlots(ctx) || ctx->RomDmaAwaitingDrain)
+        SofDmaPublishedSlots(ctx) || ctx->RomDmaAwaitingDrain || ctx->RomFlushPositionAwaitingDrain)
         return STATUS_DEVICE_NOT_READY;
     return status;
 #endif
@@ -959,11 +959,13 @@ SofEvtDeviceD0Entry(
     if (!NT_SUCCESS(shutdownStatus)) return shutdownStatus;
     shutdownStatus = SofRestoreBootController(ctx);
     if (!NT_SUCCESS(shutdownStatus)) return shutdownStatus;
+    shutdownStatus = SofRomFlushHdaPipelines(ctx);
+    if (!NT_SUCCESS(shutdownStatus)) return shutdownStatus;
     shutdownStatus = SofVerifyBootControllerIdle(ctx);
     if (!NT_SUCCESS(shutdownStatus)) return shutdownStatus;
     if (SofDeviceRemoved(ctx)) return STATUS_DEVICE_REMOVED;
     if (ipcFaulted) return STATUS_DEVICE_PROTOCOL_ERROR;
-    if (ctx->RomDmaAwaitingDrain) {
+    if (ctx->RomDmaAwaitingDrain || ctx->RomFlushPositionAwaitingDrain) {
         SofLogBreadcrumb("[ROM] Controller parked; DMA mappings retained pending platform drain.\n");
         return STATUS_DEVICE_NOT_READY;
     }
@@ -1098,7 +1100,11 @@ SofEvtDeviceD0Exit(
     if (!NT_SUCCESS(streamStatus)) return streamStatus;
     if (!irqMasked) return STATUS_DEVICE_NOT_READY;
     NTSTATUS restoreStatus = SofRestoreBootController(ctx);
-    if (NT_SUCCESS(restoreStatus) && ctx->RomDmaAwaitingDrain)
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    if (NT_SUCCESS(restoreStatus))
+        restoreStatus = SofRomFlushHdaPipelines(ctx);
+#endif
+    if (NT_SUCCESS(restoreStatus) && (ctx->RomDmaAwaitingDrain || ctx->RomFlushPositionAwaitingDrain))
         return STATUS_DEVICE_NOT_READY;
     return restoreStatus;
 }

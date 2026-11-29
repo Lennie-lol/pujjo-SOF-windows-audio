@@ -1370,7 +1370,8 @@ NTSTATUS SofRestoreBootController(_In_ PSOF_DEVICE_CONTEXT Ctx)
 /* Intel HD Audio rev 1.0a, section 3.3: audit all advertised stream
  * descriptors and the other bus-master engines before taking global DSP
  * processing ownership. This is a read-only idle snapshot, NOT a fence. */
-static NTSTATUS SofAuditColdBootOwnership(PSOF_DEVICE_CONTEXT Ctx, const char **Stage, ULONG *Index)
+static NTSTATUS SofAuditColdBootOwnershipWithPosition(PSOF_DEVICE_CONTEXT Ctx, const char **Stage, ULONG *Index,
+    ULONG PositionLow, ULONG PositionHigh)
 {
     PUCHAR bar0 = (PUCHAR)Ctx->Bar0VirtualAddress;
     *Stage = "BAR ranges";
@@ -1463,7 +1464,9 @@ static NTSTATUS SofAuditColdBootOwnership(PSOF_DEVICE_CONTEXT Ctx, const char **
         *Index = baseOffsets[i];
         ULONG base = readl(bar0 + baseOffsets[i]);
         if (base == MAXULONG) return STATUS_DEVICE_NOT_READY;
-        if (base) return STATUS_DEVICE_BUSY;
+        ULONG expected = baseOffsets[i] == 0x70u ? PositionLow :
+            (baseOffsets[i] == 0x74u ? PositionHigh : 0u);
+        if (base != expected) return STATUS_DEVICE_BUSY;
     }
 
     *Stage = "DSP core power";
@@ -1489,7 +1492,162 @@ static NTSTATUS SofAuditColdBootOwnership(PSOF_DEVICE_CONTEXT Ctx, const char **
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS SofAuditColdBootOwnership(PSOF_DEVICE_CONTEXT Ctx, const char **Stage, ULONG *Index)
+{
+    return SofAuditColdBootOwnershipWithPosition(Ctx, Stage, Index, 0, 0);
+}
+
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+/* The Intel HDA 1.0a controller flush uses a valid DMA position buffer
+ * even with DPBE clear. Allocate and publish it while the original
+ * admission gate is OPEN, before either stream is programmed. An exposed
+ * position mapping is retained even when FCNTRL/FSTS prove completion.
+ * Neither FSTS nor a zero DPBASE proves platform DMA lifetime. */
+static BOOLEAN SofRomFlushLeaseValid(PSOF_DEVICE_CONTEXT Ctx)
+{
+    return Ctx->HardwarePrepared && Ctx->Bar0VirtualAddress &&
+        !Ctx->BootDmaStopUnconfirmed && !Ctx->AudioDmaFaulted &&
+        !SofDeviceRemoved(Ctx) &&
+        (InterlockedCompareExchange(&Ctx->DmaPublicationState, 0, 0) &
+            (LONG)SOF_DMA_JOURNAL_OPEN);
+}
+
+static NTSTATUS SofPrepareRomFlushPosition(PSOF_DEVICE_CONTEXT Ctx)
+{
+    PSOF_DMA_BUFFER position = &Ctx->RomFlushPosition;
+    const char *stage;
+    ULONG index;
+    NTSTATUS status;
+    if (!SofDmaPublicationGateOpen(Ctx) || Ctx->RomFlushPositionAwaitingDrain ||
+        position->VirtualAddress || position->Mdl || position->OwnedAdapter ||
+        position->CommonBuffer || position->Published)
+        return STATUS_DEVICE_NOT_READY;
+    status = SofAllocateOwnedDmaBuffer(Ctx, PAGE_SIZE, WdfDmaDirectionReadFromDevice, position);
+    if (status != STATUS_SUCCESS) return status;
+    status = SofAuditColdBootOwnership(Ctx, &stage, &index);
+    if (status != STATUS_SUCCESS) return status;
+    PUCHAR bar0 = (PUCHAR)Ctx->Bar0VirtualAddress;
+    ULONG gsts = readw(bar0 + SOF_HDA_GSTS);
+    if (gsts == 0xffffu || (gsts & SOF_HDA_GSTS_FLUSHED) ||
+        !SofDmaPublicationGateOpen(Ctx))
+        return STATUS_DEVICE_NOT_READY; /* Never clear an unowned stale FSTS. */
+    ULONG low = position->PhysicalAddress.LowPart;
+    ULONG high = (ULONG)position->PhysicalAddress.HighPart;
+    if ((!low && !high) || (low & 127u))
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    /* Record obligation before the first possible partial publication. */
+    Ctx->RomFlushPositionAwaitingDrain = TRUE;
+    position->Published = TRUE;
+    KeMemoryBarrier();
+    if (!SofDmaPublicationGateOpen(Ctx)) return STATUS_DEVICE_NOT_READY;
+    writel(high, bar0 + SOF_HDA_DPUBASE);
+    if (readl(bar0 + SOF_HDA_DPUBASE) != high ||
+        readl(bar0 + SOF_HDA_DPLBASE) != 0 ||
+        !SofDmaPublicationGateOpen(Ctx))
+        return STATUS_DEVICE_NOT_READY;
+    writel(low, bar0 + SOF_HDA_DPLBASE); /* DPBE remains clear. */
+    if (readl(bar0 + SOF_HDA_DPLBASE) != low ||
+        readl(bar0 + SOF_HDA_DPUBASE) != high ||
+        !SofDmaPublicationGateOpen(Ctx))
+        return STATUS_DEVICE_NOT_READY;
+    Ctx->RomFlushPositionProgrammed = TRUE;
+    return STATUS_SUCCESS;
+}
+
+/* Called only after publication is closed, both descriptors detached,
+ * IPC is drained/masked, core is off and shared controls restored.
+ * A one-shot bounded flush; no blind retry, reset, or unmap after loss. */
+NTSTATUS SofRomFlushHdaPipelines(PSOF_DEVICE_CONTEXT Ctx)
+{
+    const char *stage;
+    ULONG index;
+    if (!Ctx->RomFlushPositionAwaitingDrain)
+        return Ctx->RomDmaAwaitingDrain ? STATUS_DEVICE_NOT_READY : STATUS_SUCCESS;
+    if (Ctx->RomFlushCompleted)
+        return SofRomFlushLeaseValid(Ctx) ? STATUS_SUCCESS : STATUS_DEVICE_NOT_READY;
+    if (Ctx->RomFlushAttempted) return STATUS_DEVICE_NOT_READY;
+    Ctx->RomFlushAttempted = TRUE; /* Never retry after a failed ownership audit. */
+    if (!Ctx->RomFlushPositionProgrammed ||
+        !Ctx->RomFlushPosition.Published || !SofRomFlushLeaseValid(Ctx) ||
+        SofDmaPublishedSlots(Ctx) || SofDmaPublicationGateOpen(Ctx) ||
+        Ctx->DspNeedsPowerDown || Ctx->IrqMaskNeeded || Ctx->IrqArmed ||
+        Ctx->BootSpibBitsAdded || Ctx->BootPpBitsAdded || Ctx->BootIntBitsAdded)
+        return STATUS_DEVICE_NOT_READY;
+    PUCHAR bar0 = (PUCHAR)Ctx->Bar0VirtualAddress;
+    ULONG low = Ctx->RomFlushPosition.PhysicalAddress.LowPart;
+    ULONG high = (ULONG)Ctx->RomFlushPosition.PhysicalAddress.HighPart;
+    NTSTATUS status = SofAuditColdBootOwnershipWithPosition(Ctx, &stage, &index, low, high);
+    if (status != STATUS_SUCCESS) {
+        char message[128];
+        RtlStringCbPrintfA(message, sizeof(message),
+            "[ROM-flush] Pre-flush audit failed: stage=%s index=0x%08x status=0x%08x\n", stage, index, status);
+        SofLogBreadcrumb(message);
+        return status;
+    }
+    ULONG gctl = readl(bar0 + SOF_HDA_GCTL);
+    ULONG gsts = readw(bar0 + SOF_HDA_GSTS);
+    if (gctl == MAXULONG || !(gctl & SOF_HDA_GCTL_RESET) ||
+        (gctl & SOF_HDA_GCTL_FLUSH) || gsts == 0xffffu ||
+        (gsts & SOF_HDA_GSTS_FLUSHED) || !SofRomFlushLeaseValid(Ctx))
+        return STATUS_DEVICE_NOT_READY;
+    ULONGLONG start = KeQueryInterruptTime();
+    writel(gctl | SOF_HDA_GCTL_FLUSH, bar0 + SOF_HDA_GCTL);
+    BOOLEAN completed = FALSE;
+    LARGE_INTEGER delay;
+    delay.QuadPart = -10000LL; /* 1ms at PASSIVE_LEVEL */
+    for (ULONG attempt = 0; attempt < 1000u &&
+        KeQueryInterruptTime() - start < 10000000ull; ++attempt) {
+        if (!SofRomFlushLeaseValid(Ctx)) return STATUS_DEVICE_NOT_READY;
+        ULONG control = readl(bar0 + SOF_HDA_GCTL);
+        ULONG flags = readw(bar0 + SOF_HDA_GSTS);
+        if (control == MAXULONG || flags == 0xffffu ||
+            (control & ~SOF_HDA_GCTL_FLUSH) != gctl ||
+            readl(bar0 + SOF_HDA_DPLBASE) != low ||
+            readl(bar0 + SOF_HDA_DPUBASE) != high)
+            return STATUS_DEVICE_NOT_READY;
+        if ((flags & SOF_HDA_GSTS_FLUSHED) && !(control & SOF_HDA_GCTL_FLUSH)) {
+            completed = TRUE;
+            break;
+        }
+        KeDelayExecutionThread(KernelMode, FALSE, &delay);
+    }
+    if (!completed || KeQueryInterruptTime() - start >= 10000000ull) {
+        SofLogBreadcrumb("[ROM-flush] FCNTRL/FSTS acknowledgement timeout; mappings retained.\n");
+        return STATUS_IO_TIMEOUT;
+    }
+    /* Re-audit the controller with our original position mapping, then
+     * acknowledge only the FSTS we just observed. Refuse foreign state. */
+    status = SofAuditColdBootOwnershipWithPosition(Ctx, &stage, &index, low, high);
+    if (status != STATUS_SUCCESS) return status;
+    gsts = readw(bar0 + SOF_HDA_GSTS);
+    if (!SofRomFlushLeaseValid(Ctx) || gsts == 0xffffu ||
+        !(gsts & SOF_HDA_GSTS_FLUSHED))
+        return STATUS_DEVICE_NOT_READY;
+    writew(SOF_HDA_GSTS_FLUSHED, bar0 + SOF_HDA_GSTS);
+    gsts = readw(bar0 + SOF_HDA_GSTS);
+    if (gsts == 0xffffu || (gsts & SOF_HDA_GSTS_FLUSHED) ||
+        !SofRomFlushLeaseValid(Ctx) ||
+        readl(bar0 + SOF_HDA_DPLBASE) != low ||
+        readl(bar0 + SOF_HDA_DPUBASE) != high)
+        return STATUS_DEVICE_NOT_READY;
+    writel(0, bar0 + SOF_HDA_DPLBASE);
+    if (readl(bar0 + SOF_HDA_DPLBASE) != 0 ||
+        readl(bar0 + SOF_HDA_DPUBASE) != high ||
+        !SofRomFlushLeaseValid(Ctx))
+        return STATUS_DEVICE_NOT_READY;
+    writel(0, bar0 + SOF_HDA_DPUBASE);
+    if (readl(bar0 + SOF_HDA_DPLBASE) != 0 ||
+        readl(bar0 + SOF_HDA_DPUBASE) != 0 ||
+        !SofRomFlushLeaseValid(Ctx))
+        return STATUS_DEVICE_NOT_READY;
+    status = SofAuditColdBootOwnership(Ctx, &stage, &index);
+    if (status != STATUS_SUCCESS) return status;
+    Ctx->RomFlushCompleted = TRUE;
+    SofLogBreadcrumb("[ROM-flush] FCNTRL cleared, fresh FSTS acknowledged, DPBASE cleared and controller re-audited.\n");
+    SofLogBreadcrumb("[ROM] HDA pipeline flush completed; position and stream mappings retained pending platform drain.\n");
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS SofVerifyBootControllerIdle(PSOF_DEVICE_CONTEXT Ctx)
 {
     const char *stage;
@@ -2203,6 +2361,10 @@ SofStartFirmwareBoot(
     status = SofPowerDownDsp(Ctx);
     if (!NT_SUCCESS(status)) goto boot_failed;
 
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    status = SofPrepareRomFlushPosition(Ctx);
+    if (status != STATUS_SUCCESS) goto boot_failed;
+#endif
     /* Configure Code Loader stream on BAR0 */
     status = SofConfigureCodeLoaderDma(Ctx, fwDma, bdlDma, streamTag, &streamIndex);
     dmaConfigured = fwDma->Published || bdlDma->Published;
@@ -2739,6 +2901,10 @@ boot_failed:
         SofFreeDmaBuffer(Ctx, bdlDma);
         SofFreeDmaBuffer(Ctx, fwDma);
     }
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    if (!Ctx->RomFlushPositionAwaitingDrain)
+        SofFreeDmaBuffer(Ctx, &Ctx->RomFlushPosition);
+#endif
 dma_unconfirmed:
     SofCloseDmaPublicationGate(Ctx);
     /* Do not free owned backing on unconfirmed stop. The HAL mapping and
@@ -2767,8 +2933,14 @@ dma_unconfirmed:
         if (!NT_SUCCESS(rollbackStatus))
             SofLogBreadcrumb("[Power] DSP rollback could not be confirmed.\n");
     }
-    if (!NT_SUCCESS(SofRestoreBootController(Ctx)))
+    NTSTATUS restoreStatus = SofRestoreBootController(Ctx);
+    if (!NT_SUCCESS(restoreStatus))
         SofLogBreadcrumb("[HDA] Controller rollback could not be confirmed.\n");
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    if (Ctx->RomFlushPositionAwaitingDrain && masked && NT_SUCCESS(restoreStatus) &&
+             !NT_SUCCESS(SofRomFlushHdaPipelines(Ctx)))
+        SofLogBreadcrumb("[ROM] Rollback pipeline flush incomplete; mappings retained.\n");
+#endif
     return status;
 #endif /* PUJJO_DMIC_ENUMERATION_CANDIDATE */
 #endif /* PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT */

@@ -27,6 +27,8 @@ typedef uint8_t UCHAR, BOOLEAN, *PUCHAR;
 typedef uint32_t ULONG, *PULONG;
 typedef uint16_t *PUSHORT;
 typedef int NTSTATUS;
+typedef unsigned long long ULONGLONG;
+typedef struct { long long QuadPart; } LARGE_INTEGER;
 #define MAXULONG UINT32_MAX
 #define VOID void
 #define PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT
@@ -51,6 +53,11 @@ typedef int NTSTATUS;
 #define SOF_HDA_GCAP 0u
 #define SOF_HDA_GCTL 8u
 #define SOF_HDA_GCTL_RESET 1u
+#define SOF_HDA_GCTL_FLUSH 2u
+#define SOF_HDA_GSTS 0x10u
+#define SOF_HDA_GSTS_FLUSHED 2u
+#define SOF_HDA_DPLBASE 0x70u
+#define SOF_HDA_DPUBASE 0x74u
 #define SOF_HDA_INTCTL 32u
 #define SOF_HDA_PPCTL_GPROCEN (1u<<30)
 #define SOF_HDA_PPCTL_PIE (1u<<31)
@@ -96,7 +103,9 @@ typedef struct {
 typedef struct { PUCHAR Bar0VirtualAddress; ULONG Bar0Length, NumCaptureStreams,
     NumPlaybackStreams, PpCapOffset, SpbCapOffset, BootPpBitsAdded, BootIntBitsAdded, BootSpibBitsAdded;
     BOOLEAN Removed, DspNeedsPowerDown, BootDmaStopUnconfirmed, IrqMaskNeeded, AudioDmaFaulted;
-    BOOLEAN HardwarePrepared;
+    BOOLEAN HardwarePrepared, IrqArmed;
+    BOOLEAN RomFlushPositionAwaitingDrain, RomFlushPositionProgrammed, RomFlushAttempted, RomFlushCompleted;
+    SOF_DMA_BUFFER RomFlushPosition;
     volatile int32_t DmaPublicationState, RomDmaAwaitingDrain;
     struct { SOF_DMA_BUFFER Data,Bdl; } RetainedDma[30];
     PUCHAR Bar4VirtualAddress; ULONG Bar4Length;
@@ -115,9 +124,35 @@ static UCHAR status_after_ack;
 static PUCHAR drop;
 static ULONG readl(PUCHAR p) { ULONG v; memcpy(&v,p,4); return v; }
 #define SofDspRead32(base,off) readl((base)+(off))
-static void writel(ULONG v, PUCHAR p) { if (p != drop) memcpy(p,&v,4); }
+static unsigned flush_mode, flush_requests;
+static CTX *flush_context;
+static void writel(ULONG v, PUCHAR p) {
+    if (p == drop) return;
+    memcpy(p,&v,4);
+    if (p == bar+SOF_HDA_GCTL && (v & SOF_HDA_GCTL_FLUSH)) {
+        ++flush_requests;
+        if (flush_mode == 0) { *p &= (UCHAR)~SOF_HDA_GCTL_FLUSH; bar[SOF_HDA_GSTS] |= 2u; }
+        if (flush_mode == 2) { *p = 0xff; }
+        if (flush_mode == 3) { ULONG foreign=0x12340000; memcpy(bar+SOF_HDA_DPLBASE,&foreign,4); }
+        if (flush_mode == 4) { assert(flush_context); flush_context->Removed=TRUE; }
+        if (flush_mode == 5) { bar[SOF_HDA_GSTS] |= 2u; } /* FSTS but not FCNTRL clear */
+        if (flush_mode == 6) { *p &= (UCHAR)~SOF_HDA_GCTL_FLUSH; } /* no FSTS */
+    }
+}
 static unsigned readw(PUCHAR p) { uint16_t v; memcpy(&v,p,2); return v; }
-static void writew(uint16_t v, PUCHAR p) { if (p != drop) memcpy(p,&v,2); }
+static void writew(uint16_t v, PUCHAR p) {
+    if (p == drop) return;
+    if (p==bar+SOF_HDA_GSTS) { assert(v==2u); *p &= (UCHAR)~v; } else memcpy(p,&v,2);
+}
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+#define KernelMode 0
+static ULONGLONG mock_time;
+static ULONGLONG KeQueryInterruptTime(void) { return mock_time; }
+static void KeDelayExecutionThread(int mode,int alert,LARGE_INTEGER *delay) {
+    assert(!mode && !alert && delay->QuadPart==-10000LL);
+    mock_time+=10000;
+}
+#endif
 #define READ_REGISTER_ULONG(p) readl((PUCHAR)(p))
 #define READ_REGISTER_USHORT(p) readw((PUCHAR)(p))
 #define WRITE_REGISTER_ULONG(p,v) writel(v,(PUCHAR)(p))
@@ -152,6 +187,7 @@ static NTSTATUS SofAllocateOwnedDmaBuffer(CTX *c, ULONG n, int direction, SOF_DM
     assert(c && b && allocs<2 && n==PAGE_SIZE && direction==(allocs ? 2 : 1));
     if (fail_allocation == allocs+1) return STATUS_DEVICE_NOT_READY;
     b->CommonBuffer=b->VirtualAddress=storage[allocs++]; b->PhysicalAddress.LowPart=allocs*PAGE_SIZE;
+    if (b==&c->RomFlushPosition) b->PhysicalAddress.HighPart=1;
     return 0;
 }
 static void SofFreeDmaBuffer(CTX *c, SOF_DMA_BUFFER *b) {
@@ -163,7 +199,63 @@ static void SofFreeDmaBuffer(CTX *c, SOF_DMA_BUFFER *b) {
 }
 """
 cases = r"""
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+static void TestHdaFlush(void) {
+    CTX c={0};
+    for (unsigned mode=0; mode<13; ++mode) {
+        memset(&c,0,sizeof(c)); memset(bar,0,sizeof(bar));
+        c.HardwarePrepared=TRUE; c.Bar0VirtualAddress=bar;
+        c.Bar0Length=sizeof(bar); c.Bar4VirtualAddress=bar+4096; c.Bar4Length=4096;
+        c.NumCaptureStreams=7; c.NumPlaybackStreams=9; c.PpCapOffset=0x400;
+        writel(1,bar+SOF_HDA_GCTL); writew(0x9701,bar+SOF_HDA_GCAP);
+        writel(0x00000f0f,bar+4096+HDA_DSP_REG_ADSPCS);
+        flush_requests=allocs=frees=ctl_reads=poison_ctl_read=fail_allocation=0;
+        flush_mode=mode; flush_context=&c; mock_time=0; drop=NULL;
+        assert(SofOpenDmaPublicationGate(&c));
+        if (mode==7) { bar[SOF_HDA_GSTS]=2; }
+        if (mode==8) { drop=bar+SOF_HDA_DPLBASE; }
+        if (mode==7 || mode==8) {
+            assert(SofPrepareRomFlushPosition(&c)!=STATUS_SUCCESS);
+            assert(c.RomFlushPositionAwaitingDrain==(mode==8));
+            assert(c.RomFlushPosition.Published==(mode==8));
+            assert(!flush_requests);
+            continue;
+        }
+        assert(SofPrepareRomFlushPosition(&c)==STATUS_SUCCESS);
+        assert(c.RomFlushPosition.Published && c.RomFlushPositionAwaitingDrain);
+        assert(readl(bar+SOF_HDA_DPLBASE)==PAGE_SIZE && readl(bar+SOF_HDA_DPUBASE)==1);
+        c.RomDmaAwaitingDrain=0x81;
+        SofCloseDmaPublicationGate(&c);
+        if (mode==9) { bar[0x80]=2; }
+        if (mode==10) { writel(0x12340000,bar+SOF_HDA_DPLBASE); }
+        if (mode==11) { SofInvalidateDmaPublicationGate(&c); }
+        if (mode==12) { flush_mode=0; drop=bar+SOF_HDA_GSTS; }
+        NTSTATUS result=SofRomFlushHdaPipelines(&c);
+        assert((result==STATUS_SUCCESS)==(mode==0));
+        assert(c.RomFlushCompleted==(mode==0));
+        assert(c.RomFlushPositionAwaitingDrain && c.RomFlushPosition.Published &&
+            c.RomDmaAwaitingDrain==0x81 && !frees);
+        if (mode==0) {
+            assert(readl(bar+SOF_HDA_DPLBASE)==0 && readl(bar+SOF_HDA_DPUBASE)==0);
+            assert(SofVerifyBootControllerIdle(&c)==STATUS_SUCCESS);
+            assert(SofRomFlushHdaPipelines(&c)==STATUS_SUCCESS && flush_requests==1);
+        } else if (mode>=9 && mode<=11) {
+            assert(!flush_requests && c.RomFlushAttempted);
+            assert(SofRomFlushHdaPipelines(&c)!=STATUS_SUCCESS && !flush_requests);
+        } else {
+            assert(flush_requests==1);
+            assert(SofRomFlushHdaPipelines(&c)!=STATUS_SUCCESS && flush_requests==1);
+        }
+    }
+    memset(bar,0,sizeof(bar)); flush_mode=0; drop=NULL; flush_context=NULL;
+    allocs=frees=ctl_reads=poison_ctl_read=fail_allocation=starts=0;
+}
+#endif
+
 int main(void) {
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    TestHdaFlush();
+#endif
     struct { int offset, start_status, stop_status; } cases[] = {
         {-1,0,0}, {0x88,-1,0}, {0x8c,-1,0}, /* dropped CBL or LVI */
         {0x204,0,-1}, {0x1048,0,-1}, /* lost restoration */
