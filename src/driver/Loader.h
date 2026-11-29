@@ -133,7 +133,7 @@ typedef struct _SOF_DMA_BUFFER {
     WDFCOMMONBUFFER     CommonBuffer;
     /* Set before first mutable setup of the descriptor, clear only when
      * checked detach AND the applicable DMA drain obligation permit release.
-     * The guarded ROM variant never clears an exposed pair. */
+     * The guarded ROM variant requires a platform drain lease before release. */
     BOOLEAN             Published;
 #endif
 } SOF_DMA_BUFFER, *PSOF_DMA_BUFFER;
@@ -308,6 +308,7 @@ NTSTATUS SofRestoreBootController(_In_ PSOF_DEVICE_CONTEXT Ctx);
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
 NTSTATUS SofVerifyBootControllerIdle(_In_ PSOF_DEVICE_CONTEXT Ctx);
 NTSTATUS SofRomFlushHdaPipelines(_In_ PSOF_DEVICE_CONTEXT Ctx);
+NTSTATUS SofRomDrainAndRelease(_In_ PSOF_DEVICE_CONTEXT Ctx);
 #endif
 #ifdef PUJJO_DMIC_ROM_PREFLIGHT
 VOID SofLogColdBootReadiness(PSOF_DEVICE_CONTEXT Ctx);

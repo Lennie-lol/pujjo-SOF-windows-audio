@@ -1661,6 +1661,162 @@ NTSTATUS SofVerifyBootControllerIdle(PSOF_DEVICE_CONTEXT Ctx)
     }
     return status;
 }
+
+/* A platform lease is NOT an idle snapshot, FSTS, an IOMMU TLB flush,
+ * a reset advertisement, or a user-provided flag. The provider must
+ * have stopped every source of new DMA, drained outstanding reads and
+ * posted writes, and hold the original DMA adapters/mappings valid
+ * until Release returns, even if PnP concurrently invalidates BARs.
+ * The owner vector is the exact original set, not a request to adopt
+ * an address or adapter from a new device generation. */
+typedef struct _SOF_ROM_DRAIN_LEASE {
+    PVOID Context;
+    VOID (*Release)(PVOID Context);
+} SOF_ROM_DRAIN_LEASE;
+
+/* No documented 54c8 Windows provider has been found. Do not convert
+ * this stub to success or construct a lease from registry settings.
+ * A future reviewed provider must also qualify the pre-publication gate.
+ * Host tests replace this function in the extracted test translation
+ * unit only; there is no injectable production callback or test flag. */
+static NTSTATUS SofAcquirePlatformRomDrainLease(PSOF_DEVICE_CONTEXT Ctx,
+    PSOF_DMA_BUFFER const *Owners, ULONG Count, SOF_ROM_DRAIN_LEASE *Lease)
+{
+    UNREFERENCED_PARAMETER(Ctx);
+    UNREFERENCED_PARAMETER(Owners);
+    UNREFERENCED_PARAMETER(Count);
+    RtlZeroMemory(Lease, sizeof(*Lease));
+    return STATUS_NOT_SUPPORTED;
+}
+
+static BOOLEAN SofRomDrainOwnerValid(PSOF_DMA_BUFFER Owner)
+{
+    return Owner->Published && Owner->Mdl && Owner->VirtualAddress &&
+        Owner->OwnedAdapter && !Owner->CommonBuffer && Owner->Size &&
+        Owner->OwnedMappedBytes >= Owner->Size &&
+        !(Owner->OwnedMappedBytes & (PAGE_SIZE - 1u)) &&
+        Owner->PhysicalAddress.QuadPart > 0 &&
+        !(Owner->PhysicalAddress.LowPart & (PAGE_SIZE - 1u));
+}
+
+/* Borrowed adapter pointers cannot be dereferenced until the platform
+ * provider guarantees their lifetime. Validate every table under lease
+ * before modifying even one owner. */
+static BOOLEAN SofRomDrainAdapterValid(PSOF_DMA_BUFFER Owner)
+{
+    PDMA_ADAPTER adapter = Owner->OwnedAdapter;
+    return adapter->DmaOperations &&
+        adapter->DmaOperations->Size >= FIELD_OFFSET(DMA_OPERATIONS, FreeCommonBuffer) +
+            sizeof(adapter->DmaOperations->FreeCommonBuffer) &&
+        adapter->DmaOperations->FreeCommonBuffer != NULL;
+}
+
+/* One synchronous shutdown owner at PASSIVE_LEVEL, after FCNTRL/FSTS and
+ * the cold audit. Validate ALL original owners before asking for the
+ * drain lease. A successful lease must remain valid through every
+ * unmap/backing release, not just at a moment before the first free. */
+NTSTATUS SofRomDrainAndRelease(PSOF_DEVICE_CONTEXT Ctx)
+{
+    PSOF_DMA_BUFFER owners[5] = {0};
+    ULONG slots[5] = {0}; /* MAXULONG denotes independent position buffer. */
+    SOF_ROM_DRAIN_LEASE lease = {0};
+    ULONG count = 0;
+    ULONG awaiting = (ULONG)InterlockedCompareExchange(&Ctx->RomDmaAwaitingDrain, 0, 0);
+    if (!awaiting && !Ctx->RomFlushPositionAwaitingDrain) {
+        if (Ctx->RomFlushPosition.Published || SofDmaPublishedSlots(Ctx))
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        for (ULONG slot = 0; slot < 30u; ++slot) {
+            if (Ctx->RetainedDma[slot].Data.Published || Ctx->RetainedDma[slot].Bdl.Published)
+                return STATUS_DEVICE_CONFIGURATION_ERROR;
+        }
+        return STATUS_SUCCESS;
+    }
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || !SofRomFlushLeaseValid(Ctx) ||
+        SofDmaPublishedSlots(Ctx) || SofDmaPublicationGateOpen(Ctx) ||
+        !Ctx->RomFlushCompleted || !Ctx->RomFlushPositionAwaitingDrain ||
+        Ctx->DspNeedsPowerDown || Ctx->IrqMaskNeeded || Ctx->IrqArmed ||
+        Ctx->BootIntBitsAdded || Ctx->BootPpBitsAdded || Ctx->BootSpibBitsAdded ||
+        Ctx->NumCaptureStreams == 0 || Ctx->NumCaptureStreams >= 30u)
+        return STATUS_DEVICE_NOT_READY;
+    if (awaiting & ~(1u | (1u << Ctx->NumCaptureStreams)))
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    if (InterlockedCompareExchange(&Ctx->RomDrainReleaseStarted, 1, 0) != 0)
+        return STATUS_DEVICE_NOT_READY;
+
+    /* The two original stream slots are fixed by the verified geometry. */
+    for (ULONG slot = 0; slot < 30u; ++slot) {
+        if (!(awaiting & (1u << slot))) {
+            if (Ctx->RetainedDma[slot].Data.Published || Ctx->RetainedDma[slot].Bdl.Published)
+                return STATUS_DEVICE_CONFIGURATION_ERROR;
+            continue;
+        }
+        owners[count] = &Ctx->RetainedDma[slot].Bdl;
+        slots[count++] = slot;
+        owners[count] = &Ctx->RetainedDma[slot].Data;
+        slots[count++] = slot;
+    }
+    owners[count] = &Ctx->RomFlushPosition;
+    slots[count++] = MAXULONG;
+    for (ULONG i = 0; i < count; ++i) {
+        PSOF_DMA_BUFFER owner = owners[i];
+        if (!SofRomDrainOwnerValid(owner) ||
+            !pj_hda_dma_span_valid(owner->PhysicalAddress.LowPart,
+                (ULONG)owner->PhysicalAddress.HighPart, owner->OwnedMappedBytes, Ctx->HdaDma64Bit))
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        ULONGLONG start = (ULONGLONG)owner->PhysicalAddress.QuadPart;
+        if (start > ~(ULONGLONG)0 - owner->OwnedMappedBytes)
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        for (ULONG j = 0; j < i; ++j) {
+            PSOF_DMA_BUFFER previous = owners[j];
+            ULONGLONG previousStart = (ULONGLONG)previous->PhysicalAddress.QuadPart;
+            if (owner->Mdl == previous->Mdl || owner->VirtualAddress == previous->VirtualAddress ||
+                (start < previousStart + previous->OwnedMappedBytes &&
+                 previousStart < start + owner->OwnedMappedBytes))
+                return STATUS_DEVICE_CONFIGURATION_ERROR;
+        }
+    }
+    if (!SofRomFlushLeaseValid(Ctx) || SofDmaPublishedSlots(Ctx) ||
+        awaiting != (ULONG)InterlockedCompareExchange(&Ctx->RomDmaAwaitingDrain, 0, 0))
+        return STATUS_DEVICE_NOT_READY;
+    NTSTATUS status = SofAcquirePlatformRomDrainLease(Ctx, owners, count, &lease);
+    if (status != STATUS_SUCCESS) {
+        SofLogBreadcrumb("[ROM] No platform DMA drain lease; all published owners retained.\n");
+        return STATUS_DEVICE_NOT_READY;
+    }
+    if (!lease.Release) return STATUS_DEVICE_NOT_READY;
+    for (ULONG i = 0; i < count; ++i) {
+        if (!SofRomDrainAdapterValid(owners[i])) {
+            lease.Release(lease.Context);
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        }
+    }
+
+    /* A real lease guarantees lifetime even if removal raced acquisition.
+     * Do not make MMIO accesses here. Release mapping before MDL backing
+     * via the existing owned-buffer primitive. Retire each obligation
+     * only after its original owner(s) are empty. */
+    for (ULONG i = 0; i < count; ++i) {
+        PSOF_DMA_BUFFER owner = owners[i];
+        owner->Published = FALSE;
+        SofFreeDmaBuffer(Ctx, owner);
+        if (owner->VirtualAddress || owner->Mdl || owner->OwnedAdapter || owner->CommonBuffer) {
+            owner->Published = TRUE;
+            status = STATUS_DEVICE_NOT_READY;
+            break;
+        }
+        if (slots[i] == MAXULONG) {
+            Ctx->RomFlushPositionAwaitingDrain = FALSE;
+        } else if (i > 0 && slots[i] == slots[i - 1]) {
+            InterlockedAnd(&Ctx->RomDmaAwaitingDrain, (LONG)~(1u << slots[i]));
+        }
+    }
+    lease.Release(lease.Context);
+    if (status != STATUS_SUCCESS || Ctx->RomDmaAwaitingDrain || Ctx->RomFlushPositionAwaitingDrain)
+        return STATUS_DEVICE_NOT_READY;
+    SofLogBreadcrumb("[ROM] Platform drain completed; original DMA mappings and backing released.\n");
+    return STATUS_SUCCESS;
+}
+
 #endif
 
 #ifdef PUJJO_DMIC_ROM_PREFLIGHT
@@ -2937,9 +3093,13 @@ dma_unconfirmed:
     if (!NT_SUCCESS(restoreStatus))
         SofLogBreadcrumb("[HDA] Controller rollback could not be confirmed.\n");
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
-    if (Ctx->RomFlushPositionAwaitingDrain && masked && NT_SUCCESS(restoreStatus) &&
-             !NT_SUCCESS(SofRomFlushHdaPipelines(Ctx)))
-        SofLogBreadcrumb("[ROM] Rollback pipeline flush incomplete; mappings retained.\n");
+    if (Ctx->RomFlushPositionAwaitingDrain && masked && NT_SUCCESS(restoreStatus)) {
+        NTSTATUS flushStatus = SofRomFlushHdaPipelines(Ctx);
+        if (flushStatus != STATUS_SUCCESS)
+            SofLogBreadcrumb("[ROM] Rollback pipeline flush incomplete; mappings retained.\n");
+        else if (SofVerifyBootControllerIdle(Ctx) == STATUS_SUCCESS)
+            (VOID)SofRomDrainAndRelease(Ctx);
+    }
 #endif
     return status;
 #endif /* PUJJO_DMIC_ENUMERATION_CANDIDATE */

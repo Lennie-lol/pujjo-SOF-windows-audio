@@ -964,11 +964,12 @@ SofEvtDeviceD0Entry(
     shutdownStatus = SofVerifyBootControllerIdle(ctx);
     if (!NT_SUCCESS(shutdownStatus)) return shutdownStatus;
     if (SofDeviceRemoved(ctx)) return STATUS_DEVICE_REMOVED;
-    if (ipcFaulted) return STATUS_DEVICE_PROTOCOL_ERROR;
-    if (ctx->RomDmaAwaitingDrain || ctx->RomFlushPositionAwaitingDrain) {
-        SofLogBreadcrumb("[ROM] Controller parked; DMA mappings retained pending platform drain.\n");
+    shutdownStatus = SofRomDrainAndRelease(ctx);
+    if (shutdownStatus != STATUS_SUCCESS || ctx->RomDmaAwaitingDrain ||
+        ctx->RomFlushPositionAwaitingDrain)
         return STATUS_DEVICE_NOT_READY;
-    }
+    if (SofDeviceRemoved(ctx)) return STATUS_DEVICE_REMOVED;
+    if (ipcFaulted) return STATUS_DEVICE_PROTOCOL_ERROR;
     ctx->RomBootShutdownComplete = TRUE;
     SofLogBreadcrumb("[ROM] FW_READY/version IPC and shutdown complete; journal remains dirty. No audio.\n");
     return STATUS_SUCCESS;
@@ -1103,6 +1104,10 @@ SofEvtDeviceD0Exit(
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
     if (NT_SUCCESS(restoreStatus))
         restoreStatus = SofRomFlushHdaPipelines(ctx);
+    if (NT_SUCCESS(restoreStatus))
+        restoreStatus = SofVerifyBootControllerIdle(ctx);
+    if (NT_SUCCESS(restoreStatus))
+        restoreStatus = SofRomDrainAndRelease(ctx);
 #endif
     if (NT_SUCCESS(restoreStatus) && (ctx->RomDmaAwaitingDrain || ctx->RomFlushPositionAwaitingDrain))
         return STATUS_DEVICE_NOT_READY;

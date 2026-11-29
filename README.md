@@ -8,7 +8,7 @@ for the remaining blockers. No version bump.
 
 **Development update (2026-11-18):** GitHub Actions [run #69](https://github.com/Lennie-lol/pujjo-SOF-windows-audio/actions/runs/44368075960) passed WDK Debug/Release and portable regression jobs on development commit `4831d721`. All repository development branches are consolidated into `main` using the newest validated source, with older branch history preserved and documentation reconciled. This is not proof of functional audio; the consolidation commit requires its own validation. Offline-only development changes are excluded. See [PREINSTALL_READINESS.md](PREINSTALL_READINESS.md).
 
-**Current source version:** `v0.0.20` · **Status:** source-only / development · **License:** see [`LICENSE`](LICENSE)
+**Current source version:** `v0.0.21` · **Status:** source-only / development · **License:** see [`LICENSE`](LICENSE)
 
 > [!CAUTION]
 > **This project does not yet provide working Windows audio.** The WDK Debug/Release source-only builds now pass, but the unsigned output is **not an installable driver**. It has not been installed on the target device, booted Intel SOF firmware, or played audio through the internal speakers. There is **no validated installable driver package**. Live DSP boot, codec writes, and amplifier activation remain disabled by default. **Do not install or force-load the prototype, bypass its guards, or use the preserved upstream installation instructions.**
@@ -139,6 +139,14 @@ A PnP node or a successful mock resource validator is not proof a real Windows `
 - Still missing: real assigned GPIO connection, validated circuit polarity, mute and conservative gain limiting, first-enable recovery, coordinated D0/D3, speaker-safe verification and fault-off behavior on the device.
 
 ### 4. Intel SOF firmware, DMA and Windows audio endpoints
+
+**Pujjo v0.0.21 source checkpoint:** the guarded ROM shutdown and rollback
+now implement the terminal DMA owner-release coordinator. A reviewed
+platform drain lease must protect every original adapter and mapping
+until release has finished; the production lease provider remains
+unsupported. A host-only fixture exercises the full release path without
+authorizing hardware. See [v21 DMA release](docs/PUJJO_ROM_DMA_V21.md).
+No physical boot package is defined.
 
 **Pujjo v0.0.20 source checkpoint:** the guarded one-shot ROM loader implements
 Intel HDA pipeline flush using a separate noncached, device-owned position

@@ -134,6 +134,13 @@ static NTSTATUS SofVerifyBootControllerIdle(CTX *ctx) {
  assert(shutdown_stage++ == 5 && !ctx->Removed);
  return shutdown_mode == 7 ? -7 : STATUS_SUCCESS;
 }
+static NTSTATUS SofRomDrainAndRelease(CTX *ctx) {
+ assert(shutdown_stage++ == 6 && !ctx->Removed);
+ if (shutdown_mode==8 || shutdown_mode==10) return STATUS_DEVICE_NOT_READY;
+ if (shutdown_mode==11) ctx->Removed=TRUE;
+ if (shutdown_mode==12) { ctx->RomDmaAwaitingDrain=0; ctx->RomFlushPositionAwaitingDrain=0; }
+ return STATUS_SUCCESS;
+}
 static NTSTATUS finish_rom(CTX *ctx) {
  KIRQL ipcIrql;
  BOOLEAN ipcFaulted;
@@ -216,18 +223,19 @@ int main(void) {
  assert(SofClaimDmaPublication(&c,0)); SofInvalidateDmaPublicationGate(&c);
  assert(!SofDmaDetachLeaseOwned(&c,0) && !SofConfirmDmaDetached(&c,0));
  assert(SofDmaPublishedSlots(&c)==1 && !SofOpenDmaPublicationGate(&c));
- const int shutdown_status[]={0,-4,-3,-2,-2,-5,-6,-7,-2,-9,-2};
- const int shutdown_calls[]={6,6,2,2,2,3,4,6,6,5,6};
- for (shutdown_mode=0; shutdown_mode<11; ++shutdown_mode) {
+ const int shutdown_status[]={0,-4,-3,-2,-2,-5,-6,-7,-2,-9,-2,-3,0};
+ const int shutdown_calls[]={7,7,2,2,2,3,4,6,7,5,7,7,7};
+ for (shutdown_mode=0; shutdown_mode<13; ++shutdown_mode) {
    CTX attempt={.HardwarePrepared=1,.FwState=SOF_FW_BOOT_COMPLETE};
    shutdown_stage=0;
    assert(SofOpenDmaPublicationGate(&attempt));
    if (shutdown_mode==4) assert(SofClaimDmaPublication(&attempt,0));
    if (shutdown_mode==8) attempt.RomDmaAwaitingDrain=0x81;
    if (shutdown_mode==10) attempt.RomFlushPositionAwaitingDrain=1;
+   if (shutdown_mode==12) { attempt.RomDmaAwaitingDrain=0x81; attempt.RomFlushPositionAwaitingDrain=1; }
    assert(finish_rom(&attempt)==shutdown_status[shutdown_mode]);
    assert(shutdown_stage==shutdown_calls[shutdown_mode]);
-   assert(attempt.RomBootShutdownComplete==(shutdown_mode==0));
+   assert(attempt.RomBootShutdownComplete==(shutdown_mode==0 || shutdown_mode==12));
    assert(!SofDmaPublicationGateOpen(&attempt));
  }
  puts("PASS: durable journal fault matrix, 16 competing starts, duplicate slot, close/claim and surprise/detach races");

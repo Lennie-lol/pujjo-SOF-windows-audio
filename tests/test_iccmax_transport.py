@@ -629,6 +629,10 @@ with tempfile.TemporaryDirectory() as temp:
     restore = loader[restore_start:loader.index("\n}", restore_start)+2] + "\n"
     acquire = loader[loader.index("#define SOF_BOOT_SD_CTL_AUDIT_MASK"):
                      loader.index("/* Confirm both halves of the descriptor address")]
+    # The drain coordinator has its own original-source fixture.
+    begin = acquire.index("/* A platform lease is NOT")
+    end = acquire.index("#endif", begin)
+    acquire = acquire[:begin] + acquire[end:]
     retained = loader[loader.index("VOID SofRetainDmaPair("):loader.index("#if defined(PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT) && !defined(PUJJO_DSP_BOOT_DIAGNOSTIC)", loader.index("VOID SofRetryRetainedDma("))]
     src.write_text(shim + ledger + restore + acquire + loader_setup + "\n" + functions + retained + cases)
     for defines in ([], ["-DPUJJO_DMIC_ROM_BOOT_CANDIDATE"]):
