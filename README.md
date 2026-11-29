@@ -8,12 +8,12 @@ for the remaining blockers. No version bump.
 
 **Development update (2026-11-18):** GitHub Actions [run #69](https://github.com/Lennie-lol/pujjo-SOF-windows-audio/actions/runs/44368075960) passed WDK Debug/Release and portable regression jobs on development commit `4831d721`. All repository development branches are consolidated into `main` using the newest validated source, with older branch history preserved and documentation reconciled. This is not proof of functional audio; the consolidation commit requires its own validation. Offline-only development changes are excluded. See [PREINSTALL_READINESS.md](PREINSTALL_READINESS.md).
 
-**Current source version:** `v0.0.17` · **Status:** source-only / development · **License:** see [`LICENSE`](LICENSE)
+**Current source version:** `v0.0.21` · **Status:** source-only / development · **License:** see [`LICENSE`](LICENSE)
 
 > [!CAUTION]
 > **This project does not yet provide working Windows audio.** The WDK Debug/Release source-only builds now pass, but the unsigned output is **not an installable driver**. It has not been installed on the target device, booted Intel SOF firmware, or played audio through the internal speakers. There is **no validated installable driver package**. Live DSP boot, codec writes, and amplifier activation remain disabled by default. **Do not install or force-load the prototype, bypass its guards, or use the preserved upstream installation instructions.**
 
-This README consolidates the important Pujjo-specific information from the previous 14 `README*.md` files. Older release notes are historical, not proof of what v0.0.17 can do. The inherited SOF Windows source also contains generic HDA, SoundWire, USB, HDMI, AMD and other-platform code; **those upstream features and support claims are not verified for this Pujjo fork**.
+This README consolidates the important Pujjo-specific information from the previous 14 `README*.md` files. Older release notes are historical, not proof of what the current source can do. The inherited SOF Windows source also contains generic HDA, SoundWire, USB, HDMI, AMD and other-platform code; **those upstream features and support claims are not verified for this Pujjo fork**.
 
 ## Contents
 
@@ -34,7 +34,7 @@ This README consolidates the important Pujjo-specific information from the previ
 
 The goal is an independently developed Windows 11 x64 audio solution for an Intel Alder Lake-N Chromebook with its onboard Realtek codec and amplifier. It is **not** a CoolStar activation bypass and contains no proprietary CoolStar driver binaries or license modifications.
 
-| Area | v0.0.17 status |
+| Area | Current development status |
 | --- | --- |
 | Board/PCI identification | Defensive Pujjo/Pujjo1e checks implemented; offline-tested |
 | Raw ACPI / Linux mapping | Read-only evidence inspected; Windows runtime resource validation still needed |
@@ -139,6 +139,55 @@ A PnP node or a successful mock resource validator is not proof a real Windows `
 - Still missing: real assigned GPIO connection, validated circuit polarity, mute and conservative gain limiting, first-enable recovery, coordinated D0/D3, speaker-safe verification and fault-off behavior on the device.
 
 ### 4. Intel SOF firmware, DMA and Windows audio endpoints
+
+**Pujjo v0.0.21 source checkpoint:** the guarded ROM shutdown and rollback
+now implement the terminal DMA owner-release coordinator. A reviewed
+platform drain lease must protect every original adapter and mapping
+until release has finished; the production lease provider remains
+unsupported. A host-only fixture exercises the full release path without
+authorizing hardware. See [v21 DMA release](docs/PUJJO_ROM_DMA_V21.md).
+No physical boot package is defined.
+
+**Pujjo v0.0.20 source checkpoint:** the guarded one-shot ROM loader implements
+Intel HDA pipeline flush using a separate noncached, device-owned position
+mapping, a fresh FCNTRL/FSTS acknowledgement and bounded re-audit. The
+controller acknowledgement does not retire any platform DMA obligation.
+See [v20 orderly controller flush](docs/PUJJO_ROM_DMA_V20.md). Physical
+firmware execution remains locked; no v20 hardware package is defined.
+
+**Pujjo v0.0.19 source checkpoint:** the guarded firmware loader allocates both
+SD7 and SD0 DMA pairs directly in device-owned records, reserves the loader
+descriptor before reset, and keeps independent PP/SPIB rollback ownership.
+See [v19 DMA owner lifecycle](docs/PUJJO_ROM_DMA_V19.md). Physical firmware
+boot and microphone capture remain locked. The read-only diagnostic package
+retains its v17 identity.
+
+**Pujjo v0.0.17.0 ROM-readiness checkpoint:** adds query-only Windows
+D3cold device/bus capability evidence after BAR unmap and a separate
+user-mode ACPI table collector. No reset, power transition, DMA publication,
+firmware execution or endpoint is authorized. See [v17 power and ACPI evidence](docs/PUJJO_ROM_BOOT_V17.md).
+
+**Pujjo v0.0.12.0 checkpoint (2026-11-27):** the real DMIC capture bridge
+now uses PortCls-owned dedicated CPU pages and independent private conversion
+scratch; the hardware DMA ring remains separate. A new read-only ROM readiness
+diagnostic collects PCI capability and controller-idle evidence, without ROM
+execution, DMA publication or an audio endpoint. Firmware and recording remain
+locked. See [v12 capture bridge and ROM readiness](docs/PUJJO_CAPTURE_BRIDGE_V12.md).
+
+**Pujjo v0.0.11.0 source checkpoint (2026-11-27):** a durable one-shot
+DMA journal, atomic descriptor ownership ledger, cold-controller ownership
+audit and separate ROM-only compile candidate advance the firmware loader.
+The platform DMA isolation/drain contract remains unqualified; the ROM
+candidate refuses DriverEntry and the loader gate stays closed. No new
+installable package or recording endpoint is provided.
+See [v11 ROM boot review](docs/PUJJO_ROM_BOOT_V11.md).
+
+**Pujjo v0.0.10.0 source checkpoint (2026-11-27):** the physical v9.2
+allocation/preflight passed; the active firmware and DMIC capture source
+now uses independent MDL backing with checked descriptor ownership and
+release guards. Boot remains locked because IOVA/adapter lifecycle on
+PnP loss is not qualified. See [v10 DMA lifetime review](docs/PUJJO_DMA_LIFETIME_V10.md).
+No new installable or recording-capable package is provided.
 
 - Candidate **Alder Lake-N** firmware filename: `sof-adl-n.ri` (not generic `sof-tgl.ri`). SOF publishes **different IPC3 and IPC4 variants** under different paths despite the shared filename; choosing the name does not prove runtime compatibility.
 - v0.0.16 parser tested the metadata of one official Intel-signed ADL-N **IPC4 2.12** image: `$AE1` extended manifest, `$AM1` binary header and **25 `$AME` modules**. **Metadata parsing is not cryptographic authentication**, ROM acceptance or proof that Pujjo can boot it. Firmware bytes are intentionally not distributed with this project.
