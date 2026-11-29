@@ -556,6 +556,10 @@ typedef struct _SOF_INTEL_DSP_BDL {
 /** @brief Intel cAVS FSR bit 31: ROM has halted after an error. */
 #define SOF_FSR_HALTED_MASK               0x80000000u
 
+/* cAVS ROM module 0, CSE_IMAGE_VALIDATED. Wait-state bits are independent. */
+#define SOF_CAVS_ROM_IMAGE_VALIDATED(fsr) \
+    (((fsr) & (SOF_FSR_HALTED_MASK | 0x70000000u | FSR_STATE_MASK)) == 0x13u)
+
 /** @brief Firmware status: Initializing ROM hardware. */
 #define FSR_STATE_INIT                      0x0
 

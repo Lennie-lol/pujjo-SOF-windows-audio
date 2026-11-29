@@ -12,6 +12,8 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 loader = (root / "src/driver/Loader.c").read_text(encoding="utf-8")
+hardware = (root / "src/driver/Hw.h").read_text(encoding="utf-8")
+rom_codes = hardware[hardware.index("#define FSR_STATE_MASK"):hardware.index("#define FSR_STATE_INIT ")]
 marker = "static NTSTATUS SofCheckPostDmaRomState("
 body = marker + loader.split(marker, 1)[1].split("\n}", 1)[0] + "\n}\n"
 
@@ -41,9 +43,7 @@ typedef int SOF_FW_BOOT_STATE;
 #define STATUS_DEVICE_PROTOCOL_ERROR ((NTSTATUS)0xC0000186)
 #define STATUS_IO_TIMEOUT ((NTSTATUS)0xC00000B5)
 #define STATUS_REVISION_MISMATCH ((NTSTATUS)0xC0000059)
-#define SOF_FSR_HALTED_MASK 0x80000000u
 #define FSR_STATE_FW_ENTERED 0x5u
-#define FSR_TO_STATE_CODE(x) ((x) & 0x00ffffffu)
 #define SOF_FW_BOOT_NOT_STARTED 0
 #define SOF_FW_BOOT_IN_PROGRESS 1
 #define SOF_FW_BOOT_FAILED 2
@@ -61,6 +61,12 @@ static NTSTATUS SofIpcGetBootFirmwareVersion(PSOF_DEVICE_CONTEXT ctx, USHORT out
 """
 cases = r"""
 int main(void) {
+    assert(SOF_CAVS_ROM_IMAGE_VALIDATED(0x00000013u));
+    assert(SOF_CAVS_ROM_IMAGE_VALIDATED(0x06000013u));
+    assert(!SOF_CAVS_ROM_IMAGE_VALIDATED(0x80000013u));
+    assert(!SOF_CAVS_ROM_IMAGE_VALIDATED(0x10000013u));
+    assert(!SOF_CAVS_ROM_IMAGE_VALIDATED(0x00000012u));
+    assert(!SOF_CAVS_ROM_IMAGE_VALIDATED(0x00000005u));
     for (ULONG ms=1000;ms<=4000;ms*=2) {
         ULONGLONG start=UINT64_MAX-5000;
         clock_sample=start+ms*10000u-1;
@@ -100,7 +106,7 @@ int main(void) {
 with tempfile.TemporaryDirectory(prefix="pujjo_post_dma_rom_") as d:
     source = Path(d) / "check.c"
     exe = Path(d) / ("check.exe" if os.name == "nt" else "check")
-    source.write_text(shim + poll + body + version + cases, encoding="utf-8")
+    source.write_text(shim + rom_codes + poll + body + version + cases, encoding="utf-8")
     compiler = os.environ.get("CC", "cc")
     subprocess.run([compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
                     *shlex.split(os.environ.get("CFLAGS", "")),

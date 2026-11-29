@@ -1953,6 +1953,9 @@ SofStartFirmwareBoot(
     ULONG sdOffset;
     PUCHAR streamRegs = NULL;
     BOOLEAN dmaConfigured = FALSE;
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    BOOLEAN sawImageValidated = FALSE;
+#endif
     ULONG ipcHdr;
     ULONG statusReg = 0;
     ULONG timeout;
@@ -2444,6 +2447,15 @@ SofStartFirmwareBoot(
         KeAcquireSpinLock(&Ctx->IpcLock, &oldIrql);
         bootState = Ctx->FwState;
         KeReleaseSpinLock(&Ctx->IpcLock, oldIrql);
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+        if (!sawImageValidated && !Ctx->HwDesc->IsAce &&
+            SOF_CAVS_ROM_IMAGE_VALIDATED(statusReg)) {
+            sawImageValidated = TRUE;
+            RtlStringCbPrintfA(bmsg, sizeof(bmsg),
+                "[ROM] Sampled CSE_IMAGE_VALIDATED FSR=0x%08x\n", statusReg);
+            SofLogBreadcrumb(bmsg);
+        }
+#endif
         /* A halted ROM cannot be promoted to success, even if an IPC
          * FW_READY notification raced with the final DMA poll. */
         if (statusReg != 0xFFFFFFFFu && (statusReg & SOF_FSR_HALTED_MASK)) {
