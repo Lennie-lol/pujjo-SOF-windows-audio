@@ -140,6 +140,11 @@ A PnP node or a successful mock resource validator is not proof a real Windows `
 
 ### 4. Intel SOF firmware, DMA and Windows audio endpoints
 
+**Pujjo v0.0.17.0 ROM-readiness checkpoint:** adds query-only Windows
+D3cold device/bus capability evidence after BAR unmap and a separate
+user-mode ACPI table collector. No reset, power transition, DMA publication,
+firmware execution or endpoint is authorized. See [v17 power and ACPI evidence](docs/PUJJO_ROM_BOOT_V17.md).
+
 **Pujjo v0.0.12.0 checkpoint (2026-11-27):** the real DMIC capture bridge
 now uses PortCls-owned dedicated CPU pages and independent private conversion
 scratch; the hardware DMA ring remains separate. A new read-only ROM readiness

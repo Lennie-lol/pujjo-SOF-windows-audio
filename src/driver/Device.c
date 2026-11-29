@@ -377,6 +377,46 @@ static NTSTATUS SofInspectPciCapabilities(const UCHAR *Config, ULONG Bytes,
 }
 #endif
 
+#ifdef PUJJO_DMIC_ROM_PREFLIGHT
+/* Query the documented bus/ACPI interface at PASSIVE_LEVEL after dropping
+ * both BAR mappings. These are capability observations, never permission
+ * to power-cycle, publish DMA, or release a formerly published buffer. */
+static VOID SofLogD3ColdCapability(WDFDEVICE Device)
+{
+    D3COLD_SUPPORT_INTERFACE power = {0};
+    NTSTATUS deviceStatus = STATUS_NOT_SUPPORTED, busStatus = STATUS_NOT_SUPPORTED;
+    ULONG deviceSupported = 2, busSupported = 2; /* 2 = unknown, not false */
+    BOOLEAN supported = FALSE;
+    char msg[256];
+    NTSTATUS queryStatus = WdfFdoQueryForInterface(Device, &GUID_D3COLD_SUPPORT_INTERFACE,
+        (PINTERFACE)&power, sizeof(power), D3COLD_SUPPORT_INTERFACE_VERSION, NULL);
+    if (NT_SUCCESS(queryStatus)) {
+        if (power.Size >= sizeof(power) &&
+            power.Version == D3COLD_SUPPORT_INTERFACE_VERSION && power.InterfaceDereference) {
+            if (power.GetD3ColdCapability) {
+                deviceStatus = power.GetD3ColdCapability(power.Context, &supported);
+                if (deviceStatus == STATUS_SUCCESS) deviceSupported = supported ? 1u : 0u;
+            }
+            supported = FALSE;
+            if (power.GetBusDriverD3ColdSupport) {
+                busStatus = power.GetBusDriverD3ColdSupport(power.Context, &supported);
+                if (busStatus == STATUS_SUCCESS) busSupported = supported ? 1u : 0u;
+            }
+        } else {
+            deviceStatus = busStatus = STATUS_DEVICE_CONFIGURATION_ERROR;
+        }
+        /* A successful query acquires one reference; never cache the interface. */
+        if (power.InterfaceDereference) power.InterfaceDereference(power.Context);
+    }
+    RtlStringCbPrintfA(msg, sizeof(msg),
+        "[D3cold] query=0x%08x size=%u version=%u device-status=0x%08x device=%u bus-status=0x%08x bus=%u (2=unknown); query only.\n",
+        (ULONG)queryStatus, (ULONG)power.Size, (ULONG)power.Version,
+        (ULONG)deviceStatus, deviceSupported, (ULONG)busStatus, busSupported);
+    SofLogBreadcrumb(msg);
+    SofLogBreadcrumb("[D3cold] Capability is not a DMA drain or physical boot authorization.\n");
+}
+#endif
+
 /* Query only: never invoke DeviceReset or reset platform resources. */
 static VOID SofLogResetCapability(WDFDEVICE Device)
 {
@@ -555,6 +595,9 @@ SofEvtDevicePrepareHardware(
     SofLogDmicProfile();
     SofLogEmbeddedDmicProfile();
     SofLogResetCapability(Device);
+#ifdef PUJJO_DMIC_ROM_PREFLIGHT
+    SofLogD3ColdCapability(Device);
+#endif
     SofLogBreadcrumb("[Probe] Read-only resource discovery complete; DMA and firmware boot locked.\n");
 #ifdef PUJJO_DMIC_DMA_PREFLIGHT
     status = SofRunDmicDmaPreflight(ctx);

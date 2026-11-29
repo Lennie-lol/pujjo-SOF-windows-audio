@@ -63,9 +63,13 @@ if ($RomPreflight) {
         'DriverVer=11/28/2026,0.0.13.0' { '0.0.13.0' }
         'DriverVer=11/28/2026,0.0.14.0' { '0.0.14.0' }
         'DriverVer=11/28/2026,0.0.15.0' { '0.0.15.0' }
+        'DriverVer=11/29/2026,0.0.17.0' { '0.0.17.0' }
         default { throw 'Wrong ROM readiness package version' }
     }
     Require ($notice.Contains("Package version ${romVersion};") -and $notice.Contains('read-only controller and PCI capability snapshot; no DMA enabler or IRQ')) 'Missing ROM readiness notice'
+    if ($romVersion -eq '0.0.17.0') {
+        Require ($notice.Contains('D3cold device and bus capability queries only')) 'Missing v17 power evidence notice'
+    }
 } elseif ($DmaPreflight) {
     Require ($versionLines[0].Trim() -eq 'DriverVer=11/27/2026,0.0.9.2') 'Wrong DMA admission package version; expected 0.0.9.2'
     Require ($notice.Contains('Package version 0.0.9.2;') -and $notice.Contains('unpublished common buffers and MDL-backed mappings only')) 'Missing DMA admission notice'

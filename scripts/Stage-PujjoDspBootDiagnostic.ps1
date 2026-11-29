@@ -36,8 +36,8 @@ Get-FileHash -Algorithm SHA256 -LiteralPath $inf,$sys,$cat |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'sha256.json')
 $notice = @(
     "Source revision $SourceRevision"
-    $(if ($RomPreflight) { 'Package version 0.0.15.0; distinct from previous signed packages.' } elseif ($DmaPreflight) { 'Package version 0.0.9.2; distinct from previous signed packages.' } else { 'Package version 0.0.8.0; distinct from previous signed packages.' })
-    $(if ($RomPreflight) { 'UNSIGNED ROM readiness diagnostic; forced-safe defaults; read-only controller and PCI capability snapshot; no DMA enabler or IRQ; DMA and firmware execution locked; not hardware verified, signed or authorized for installation.' } elseif ($DmaPreflight) { 'UNSIGNED host-buffer admission preflight; forced-safe defaults; unpublished common buffers and MDL-backed mappings only; DMA and firmware execution locked; not hardware verified, signed or authorized for installation.' } else { 'UNSIGNED DSP diagnostic submission input; forced-safe defaults; one-shot read-only resource probe only; DMA and firmware execution locked; not hardware verified, signed or authorized for installation.' })
+    $(if ($RomPreflight) { 'Package version 0.0.17.0; distinct from previous signed packages.' } elseif ($DmaPreflight) { 'Package version 0.0.9.2; distinct from previous signed packages.' } else { 'Package version 0.0.8.0; distinct from previous signed packages.' })
+    $(if ($RomPreflight) { 'UNSIGNED ROM readiness diagnostic; forced-safe defaults; read-only controller and PCI capability snapshot; no DMA enabler or IRQ; D3cold device and bus capability queries only; DMA and firmware execution locked; not hardware verified, signed or authorized for installation.' } elseif ($DmaPreflight) { 'UNSIGNED host-buffer admission preflight; forced-safe defaults; unpublished common buffers and MDL-backed mappings only; DMA and firmware execution locked; not hardware verified, signed or authorized for installation.' } else { 'UNSIGNED DSP diagnostic submission input; forced-safe defaults; one-shot read-only resource probe only; DMA and firmware execution locked; not hardware verified, signed or authorized for installation.' })
     'Microsoft kernel-policy signing and catalog membership verification required.'
     'No firmware is bundled. Required pinned firmware: 707036 bytes; SHA256 bc83cffa1bb5a4a8da24bbc7bb7040bd744f1e0c63e3d16151d1769ac8ae8214.'
     'Embedded DMIC bytes are read-only evidence; no replacement NHLT activated, PortCls package, codec or amplifier control. No installer.'
@@ -48,6 +48,12 @@ if ($DmaPreflight -or $RomPreflight) {
     foreach ($script in @('Verify-PujjoDspBootDiagnostic.ps1','Verify-PujjoLocalDiagnostic.ps1')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $script) -Destination $output
     }
-    $review = if ($RomPreflight) { 'PUJJO_BOOT_CAPTURE_QUALIFICATION.md' } else { 'PUJJO_DMIC_DMA_PREFLIGHT_V9.md' }
+    $review = if ($RomPreflight) { 'PUJJO_ROM_BOOT_V17.md' } else { 'PUJJO_DMIC_DMA_PREFLIGHT_V9.md' }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('..\docs\' + $review)) -Destination $output
+    if ($RomPreflight) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ReadOnly-PujjoPowerAcpiEvidence.ps1') -Destination $output
+        foreach ($doc in @('PUJJO_ROM_BOOT_V16.md','PUJJO_LOCAL_TEST_SIGNING.md')) {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('..\docs\' + $doc)) -Destination $output
+        }
+    }
 }
