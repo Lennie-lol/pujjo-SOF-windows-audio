@@ -97,7 +97,7 @@ assert entry.index("ExAcquireRundownProtection") < entry.index("SofIpcSendWhileP
 assert device.index("SofDisconnectAudioChild(ctx)", device.index("SofEvtDeviceD0Exit(")) < device.index("powerStatus = SofPowerDownDsp(ctx)", device.index("SofEvtDeviceD0Exit("))
 
 # SPIB teardown follows confirmed RUN clear and rejects inaccessible MMIO.
-spib_stop = stop.split("if (Ctx->SpbCapOffset)",1)[1]
+spib_stop = stop.split("if (Ctx->SpbCapOffset &&",1)[1]
 assert stop.index("SofStopAndDetachBootStream(") < stop.index("ULONG spbControl = readl(")
 assert spib_stop.index("if (spbControl == 0xFFFFFFFFu)") < spib_stop.index("goto boot_failed;") < spib_stop.index("writel(0, spibAddr)")
 assert "writel(spbControl & ~(1u << streamIndex)" in spib_stop
@@ -245,8 +245,11 @@ with tempfile.TemporaryDirectory(prefix='pj_loader_bdl_') as d:
 assert boot.index('dmaConfigured = TRUE;') < boot.index('SofLoaderDmaAddressesMatch(streamRegs,') < boot.index('SofStartIccmaxDma(Ctx, &iccmax)')
 assert detach.index('writel(0, Registers + SOF_HDA_ADSP_REG_SD_BDLPU)') < detach.index('SofLoaderDmaAddressesMatch(Registers, 0, 0)') < detach.rindex('SofCodeLoaderReadControl(Registers)')
 assert stop.index('SofStopAndDetachBootStream(') < stop.index('dmaConfigured = FALSE;')
+assert "if (Ctx->BootPpBitsAdded & (1u << streamIndex))" in stop
+assert "if (Ctx->SpbCapOffset && (Ctx->BootSpibBitsAdded & (1u << streamIndex)))" in stop
+assert stop.index("readl(spibAddr) != 0") < stop.index("Ctx->BootSpibBitsAdded &= ~(1u << streamIndex)")
 assert 'goto dma_unconfirmed;' in stop.split('SofStopAndDetachBootStream(',1)[1].split('dmaConfigured = FALSE;',1)[0]
-assert iccmax.index('SofStopAndDetachBootStream(Ctx, Dma->Registers, &Dma->Bdl, &dmaStatus)') < iccmax.index('Dma->Published = FALSE;')
+assert iccmax.index('SofStopAndDetachBootStream(Ctx, Dma->Registers, Dma->Bdl, &dmaStatus)') < iccmax.index('Dma->Published = FALSE;')
 iccmax_start=loader.split('static NTSTATUS SofStartIccmaxDma(',1)[1].split('static NTSTATUS SofStopIccmaxDma(',1)[0]
 assert iccmax_start.index('SofLoaderDmaAddressesMatch(Dma->Registers,') < iccmax_start.index('SofCodeLoaderWriteControl(Dma->Registers,')
 print('PASS: loader and ICCMAX BDL publication and detachment readback')

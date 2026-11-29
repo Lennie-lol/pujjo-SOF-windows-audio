@@ -131,8 +131,9 @@ typedef struct _SOF_DMA_BUFFER {
     PDMA_ADAPTER        OwnedAdapter;
     ULONG               OwnedMappedBytes;
     WDFCOMMONBUFFER     CommonBuffer;
-    /* Set BEFORE either BDL register is written, clear only after checked
-     * descriptor stop/reset/detach. A published buffer cannot be freed. */
+    /* Set before first mutable setup of the descriptor, clear only when
+     * checked detach AND the applicable DMA drain obligation permit release.
+     * The guarded ROM variant never clears an exposed pair. */
     BOOLEAN             Published;
 #endif
 } SOF_DMA_BUFFER, *PSOF_DMA_BUFFER;

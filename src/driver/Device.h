@@ -254,6 +254,7 @@ typedef struct _SOF_DEVICE_CONTEXT {
     BOOLEAN             DspNeedsPowerDown;
     ULONG               BootPpBitsAdded;
     ULONG               BootIntBitsAdded;
+    ULONG               BootSpibBitsAdded; /* Credits/enables owned by boot setup. */
     BOOLEAN             RomBootShutdownComplete;
     BOOLEAN             BootDmaStopUnconfirmed;
     /* Atomic admission/descriptor ledger: bits 0..29 own published or
@@ -266,8 +267,9 @@ typedef struct _SOF_DEVICE_CONTEXT {
     volatile LONG       PreflightBuffersDestroyed;
 #endif
 #ifdef _KERNEL_MODE
-    /* Each slot remains exclusively reserved through failed detach. These
-     * handles belong to the current WDF device and prepared BAR generation. */
+    /* Boot pairs are allocated directly here before setup. Capture may
+     * transfer a failed-detach pair here. Owners belong to the original
+     * WDF device and prepared BAR generation; never adopt a new mapping. */
     struct {
         SOF_DMA_BUFFER Data;
         SOF_DMA_BUFFER Bdl;

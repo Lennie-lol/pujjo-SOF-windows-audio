@@ -837,7 +837,7 @@ SofEvtDeviceReleaseHardware(
     SofUnmapPreparedBars(ctx);
 
     if (ctx->BootDmaStopUnconfirmed || ctx->DspNeedsPowerDown ||
-        ctx->IrqMaskNeeded || ctx->BootPpBitsAdded || ctx->BootIntBitsAdded ||
+        ctx->IrqMaskNeeded || ctx->BootPpBitsAdded || ctx->BootIntBitsAdded || ctx->BootSpibBitsAdded ||
         SofDmaPublishedSlots(ctx) || ctx->RomDmaAwaitingDrain)
         return STATUS_DEVICE_NOT_READY;
     return status;

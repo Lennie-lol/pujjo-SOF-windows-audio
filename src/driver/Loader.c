@@ -848,6 +848,11 @@ SofConfigureCodeLoaderDma(
     if (!pj_hda_stream_slot(Ctx->NumCaptureStreams, Ctx->NumPlaybackStreams,
                             0u, 0u, Ctx->Bar0Length, &streamIndex))
         return STATUS_DEVICE_CONFIGURATION_ERROR;
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    if (FwDmaBuf != &Ctx->RetainedDma[streamIndex].Data ||
+        BdlDmaBuf != &Ctx->RetainedDma[streamIndex].Bdl)
+        return STATUS_INVALID_PARAMETER;
+#endif
     sdOffset = SOF_HDA_ADSP_LOADER_BASE + (streamIndex * SOF_HDA_ADSP_SD_ENTRY_SIZE);
     if (Ctx->Bar0Length < SOF_HDA_ADSP_SD_ENTRY_SIZE ||
         sdOffset > Ctx->Bar0Length - SOF_HDA_ADSP_SD_ENTRY_SIZE)
@@ -930,6 +935,27 @@ SofConfigureCodeLoaderDma(
         readl(streamRegs + SOF_HDA_ADSP_REG_SD_BDLPL) != 0 ||
         readl(streamRegs + SOF_HDA_ADSP_REG_SD_BDLPU) != 0)
         return STATUS_DEVICE_BUSY;
+    /* Snapshot the control registers before publishing an address to DMA.
+     * An inaccessible capability must never become an all-ones write. */
+    intctl = readl(bar0 + SOF_HDA_INTCTL);
+    if (Ctx->PpCapOffset)
+        ppctl = readl(bar0 + Ctx->PpCapOffset + SOF_HDA_REG_PP_PPCTL);
+    if (Ctx->SpbCapOffset)
+        spbfcctl = readl(bar0 + Ctx->SpbCapOffset + SOF_HDA_REG_CL_SPBFIFO_SPBFCCTL);
+    if (intctl == 0xFFFFFFFFu || ppctl == 0xFFFFFFFFu || spbfcctl == 0xFFFFFFFFu)
+        return STATUS_DEVICE_NOT_READY;
+    if (Ctx->PpCapOffset && !(ppctl & SOF_HDA_PPCTL_GPROCEN))
+        return STATUS_DEVICE_NOT_READY;
+    if ((ppctl | spbfcctl | intctl) & (1u << streamIndex))
+        return STATUS_DEVICE_BUSY;
+
+    /* Reserve the slot and mark the pair conservatively before even SRST.
+     * Any partial setup must follow checked teardown, never bare free. */
+    if (!SofClaimDmaPublication(Ctx, streamIndex)) return STATUS_DEVICE_NOT_READY;
+    FwDmaBuf->Published = TRUE;
+    BdlDmaBuf->Published = TRUE;
+    if (OutStreamIndex) *OutStreamIndex = streamIndex;
+    if (!SofDmaPublicationGateOpen(Ctx)) return STATUS_DEVICE_NOT_READY;
     SofCodeLoaderWriteControl(streamRegs,
         (ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY) | SOF_HDA_SD_CTL_DMA_RESET);
     for (timeout = 0; timeout < 500u; ++timeout) {
@@ -951,20 +977,18 @@ SofConfigureCodeLoaderDma(
         return STATUS_IO_TIMEOUT;
     ULONG priority = ctl & SOF_HDA_SD_CTL_TRAFFIC_PRIORITY;
 
-    /* Snapshot the control registers before publishing an address to DMA.
-     * An inaccessible capability must never become an all-ones write. */
-    intctl = readl(bar0 + SOF_HDA_INTCTL);
-    if (Ctx->PpCapOffset)
-        ppctl = readl(bar0 + Ctx->PpCapOffset + SOF_HDA_REG_PP_PPCTL);
-    if (Ctx->SpbCapOffset)
-        spbfcctl = readl(bar0 + Ctx->SpbCapOffset + SOF_HDA_REG_CL_SPBFIFO_SPBFCCTL);
-    if (intctl == 0xFFFFFFFFu || ppctl == 0xFFFFFFFFu || spbfcctl == 0xFFFFFFFFu)
-        return STATUS_DEVICE_NOT_READY;
-    if (Ctx->PpCapOffset && !(ppctl & SOF_HDA_PPCTL_GPROCEN))
-        return STATUS_DEVICE_NOT_READY;
-    if ((ppctl | spbfcctl | intctl) & (1u << streamIndex))
+    if (!SofDmaPublicationGateOpen(Ctx)) return STATUS_DEVICE_NOT_READY;
+    /* Shared controls must still match the pre-reset snapshot. A foreign
+     * change is not ours to overwrite; the claimed pair remains retained. */
+    if (readl(bar0 + SOF_HDA_INTCTL) != intctl ||
+        (Ctx->PpCapOffset && readl(bar0 + Ctx->PpCapOffset + SOF_HDA_REG_PP_PPCTL) != ppctl) ||
+        (Ctx->SpbCapOffset && readl(bar0 + Ctx->SpbCapOffset + SOF_HDA_REG_CL_SPBFIFO_SPBFCCTL) != spbfcctl)) {
+        /* Ownership may have changed. Do not even retry descriptor reset
+         * against this generation; the software records stay quarantined. */
+        Ctx->BootDmaStopUnconfirmed = TRUE;
+        SofInvalidateDmaPublicationGate(Ctx);
         return STATUS_DEVICE_BUSY;
-
+    }
     /* Only decouple a stream after the controller acknowledged its reset. */
     if (Ctx->PpCapOffset) {
         Ctx->BootPpBitsAdded |= (1u << streamIndex) | (~ppctl & SOF_HDA_PPCTL_PIE);
@@ -986,10 +1010,6 @@ SofConfigureCodeLoaderDma(
 
     /* 6. Program BDL base. Record both owners and the slot before the first
      * address write, including partial publication on surprise removal. */
-    if (!SofClaimDmaPublication(Ctx, streamIndex)) return STATUS_DEVICE_NOT_READY;
-    FwDmaBuf->Published = TRUE;
-    BdlDmaBuf->Published = TRUE;
-    if (OutStreamIndex) *OutStreamIndex = streamIndex;
     if (!SofDmaPublicationGateOpen(Ctx)) return STATUS_DEVICE_NOT_READY;
     WRITE_REGISTER_ULONG((PULONG)(streamRegs + SOF_HDA_ADSP_REG_SD_BDLPL),
                          BdlDmaBuf->PhysicalAddress.LowPart);
@@ -1014,6 +1034,8 @@ SofConfigureCodeLoaderDma(
         PUCHAR spibBar = bar0 + Ctx->SpbCapOffset;
         PUCHAR spibAddr = spibBar + SOF_HDA_SPIB_BASE + (streamIndex * SOF_HDA_SPIB_INTERVAL) + SOF_HDA_SPIB_SPIB;
 
+        /* Record ownership before the first enable/credit write. */
+        Ctx->BootSpibBitsAdded |= 1u << streamIndex;
         /* Enable SPIB in SPBFCCTL (bit = 1 << streamIndex) */
         writel(spbfcctl | (1u << streamIndex),
                spibBar + SOF_HDA_REG_CL_SPBFIFO_SPBFCCTL);
@@ -1317,7 +1339,8 @@ Done:
  * engines are quiet. Preserve unrelated fields on the shared controller. */
 NTSTATUS SofRestoreBootController(_In_ PSOF_DEVICE_CONTEXT Ctx)
 {
-    if (Ctx->BootDmaStopUnconfirmed || SofDmaPublishedSlots(Ctx)) return STATUS_DEVICE_NOT_READY;
+    if (Ctx->BootDmaStopUnconfirmed || SofDmaPublishedSlots(Ctx) ||
+        Ctx->BootSpibBitsAdded) return STATUS_DEVICE_NOT_READY;
     if (!Ctx->BootIntBitsAdded && !Ctx->BootPpBitsAdded) return STATUS_SUCCESS;
     if (Ctx->DspNeedsPowerDown || Ctx->IrqMaskNeeded ||
         !Ctx->Bar0VirtualAddress || SofDeviceRemoved(Ctx))
@@ -1514,7 +1537,7 @@ static NTSTATUS SofAcquireBootProcessing(PSOF_DEVICE_CONTEXT Ctx)
 {
     PUCHAR bar0 = (PUCHAR)Ctx->Bar0VirtualAddress;
     if (Ctx->BootDmaStopUnconfirmed || Ctx->BootIntBitsAdded || Ctx->BootPpBitsAdded ||
-        !SofDmaPublicationGateOpen(Ctx)) return STATUS_DEVICE_NOT_READY;
+        Ctx->BootSpibBitsAdded || !SofDmaPublicationGateOpen(Ctx)) return STATUS_DEVICE_NOT_READY;
     if (!Ctx->PpCapOffset || Ctx->PpCapOffset > Ctx->Bar0Length ||
         SOF_HDA_REG_PP_PPCTL + sizeof(ULONG) > Ctx->Bar0Length - Ctx->PpCapOffset)
         return STATUS_INVALID_BUFFER_SIZE;
@@ -1639,9 +1662,38 @@ static NTSTATUS SofStopAndDetachBootStream(PSOF_DEVICE_CONTEXT Ctx, PUCHAR Regis
 #define SOF_ADLN_LTRP_GUARDBAND_MASK 0x3fu
 #define SOF_ADLN_LTRP_BOOT_GUARDBAND (95u & SOF_ADLN_LTRP_GUARDBAND_MASK)
 
+/* The boot coordinator is single-shot and serialized. Bind empty, device-
+ * owned storage before allocation. Even a failed start or surprise removal
+ * must not leave the only mapping/MDL handles on a returning stack frame.
+ * This does not extend the lifetime of the OS-owned DMA adapter. */
+static NTSTATUS SofBindBootDmaPair(PSOF_DEVICE_CONTEXT Ctx, ULONG Slot,
+    PSOF_DMA_BUFFER *Data, PSOF_DMA_BUFFER *Bdl)
+{
+    *Data = NULL;
+    *Bdl = NULL;
+    if (!SofDmaPublicationGateOpen(Ctx) || Slot >= RTL_NUMBER_OF(Ctx->RetainedDma))
+        return STATUS_DEVICE_NOT_READY;
+    if ((SofDmaPublishedSlots(Ctx) & (1u << Slot)) ||
+        (InterlockedCompareExchange(&Ctx->RomDmaAwaitingDrain, 0, 0) & (LONG)(1u << Slot)) ||
+        Ctx->RetainedDma[Slot].Data.VirtualAddress ||
+        Ctx->RetainedDma[Slot].Data.Mdl ||
+        Ctx->RetainedDma[Slot].Data.OwnedAdapter ||
+        Ctx->RetainedDma[Slot].Data.CommonBuffer ||
+        Ctx->RetainedDma[Slot].Data.Published ||
+        Ctx->RetainedDma[Slot].Bdl.VirtualAddress ||
+        Ctx->RetainedDma[Slot].Bdl.Mdl ||
+        Ctx->RetainedDma[Slot].Bdl.OwnedAdapter ||
+        Ctx->RetainedDma[Slot].Bdl.CommonBuffer ||
+        Ctx->RetainedDma[Slot].Bdl.Published)
+        return STATUS_DEVICE_BUSY;
+    *Data = &Ctx->RetainedDma[Slot].Data;
+    *Bdl = &Ctx->RetainedDma[Slot].Bdl;
+    return STATUS_SUCCESS;
+}
+
 typedef struct _SOF_ICCMAX_DMA {
-    SOF_DMA_BUFFER Data;
-    SOF_DMA_BUFFER Bdl;
+    PSOF_DMA_BUFFER Data;
+    PSOF_DMA_BUFFER Bdl;
     PUCHAR Registers;
     PUCHAR Ppctl;
     PUCHAR Ltrp;
@@ -1685,16 +1737,19 @@ static NTSTATUS SofStartIccmaxDma(PSOF_DEVICE_CONTEXT Ctx, SOF_ICCMAX_DMA *Dma)
     if (dmaStatus == 0xffu) return STATUS_DEVICE_NOT_READY;
     if (dmaStatus & SOF_HDA_SD_STS_DMA_ERRORS) return STATUS_IO_DEVICE_ERROR;
 
-    status = SofAllocateOwnedDmaBuffer(Ctx, PAGE_SIZE, WdfDmaDirectionReadFromDevice, &Dma->Data);
+    status = SofBindBootDmaPair(Ctx, slot, &Dma->Data, &Dma->Bdl);
+    if (status != STATUS_SUCCESS) return status;
+    if (!Dma->Data || !Dma->Bdl) return STATUS_DEVICE_NOT_READY;
+    status = SofAllocateOwnedDmaBuffer(Ctx, PAGE_SIZE, WdfDmaDirectionReadFromDevice, Dma->Data);
     if (!NT_SUCCESS(status)) return status;
-    status = SofAllocateOwnedDmaBuffer(Ctx, PAGE_SIZE, WdfDmaDirectionWriteToDevice, &Dma->Bdl);
+    status = SofAllocateOwnedDmaBuffer(Ctx, PAGE_SIZE, WdfDmaDirectionWriteToDevice, Dma->Bdl);
     if (!NT_SUCCESS(status)) return status;
-    if ((Dma->Bdl.PhysicalAddress.LowPart & 127u) ||
-        !pj_dma_plan_pair(Dma->Data.PhysicalAddress.LowPart,
-                          (ULONG)Dma->Data.PhysicalAddress.HighPart,
+    if ((Dma->Bdl->PhysicalAddress.LowPart & 127u) ||
+        !pj_dma_plan_pair(Dma->Data->PhysicalAddress.LowPart,
+                          (ULONG)Dma->Data->PhysicalAddress.HighPart,
                           PAGE_SIZE, PAGE_SIZE / 2u, &plan))
         return STATUS_INVALID_BUFFER_SIZE;
-    bdl = Dma->Bdl.VirtualAddress;
+    bdl = Dma->Bdl->VirtualAddress;
     bdl[0].AddrLow = plan.first.low;
     bdl[0].AddrHigh = plan.first.high;
     bdl[0].Size = plan.first.length;
@@ -1707,12 +1762,12 @@ static NTSTATUS SofStartIccmaxDma(PSOF_DEVICE_CONTEXT Ctx, SOF_ICCMAX_DMA *Dma)
     Dma->OriginalDecoupled = (ppctl & 1u) != 0;
     if (!SofClaimDmaPublication(Ctx, slot)) return STATUS_DEVICE_NOT_READY;
     Dma->Published = TRUE;
-    Dma->Data.Published = TRUE;
-    Dma->Bdl.Published = TRUE;
+    Dma->Data->Published = TRUE;
+    Dma->Bdl->Published = TRUE;
     Dma->RestorePending = TRUE;
     if (!SofDmaPublicationGateOpen(Ctx)) return STATUS_DEVICE_NOT_READY;
-    writel(Dma->Bdl.PhysicalAddress.LowPart, Dma->Registers + SOF_HDA_ADSP_REG_SD_BDLPL);
-    writel((ULONG)Dma->Bdl.PhysicalAddress.HighPart, Dma->Registers + SOF_HDA_ADSP_REG_SD_BDLPU);
+    writel(Dma->Bdl->PhysicalAddress.LowPart, Dma->Registers + SOF_HDA_ADSP_REG_SD_BDLPL);
+    writel((ULONG)Dma->Bdl->PhysicalAddress.HighPart, Dma->Registers + SOF_HDA_ADSP_REG_SD_BDLPU);
     writel(PAGE_SIZE, Dma->Registers + SOF_HDA_ADSP_REG_SD_CBL);
     writew(1, Dma->Registers + SOF_HDA_ADSP_REG_SD_LVI);
     writel(ppctl | 1u, Dma->Ppctl);
@@ -1726,7 +1781,7 @@ static NTSTATUS SofStartIccmaxDma(PSOF_DEVICE_CONTEXT Ctx, SOF_ICCMAX_DMA *Dma)
         readw(Dma->Registers + SOF_HDA_ADSP_REG_SD_LVI) != 1u)
         return STATUS_DEVICE_NOT_READY;
     status = SofLoaderDmaAddressesMatch(Dma->Registers,
-        Dma->Bdl.PhysicalAddress.LowPart, (ULONG)Dma->Bdl.PhysicalAddress.HighPart);
+        Dma->Bdl->PhysicalAddress.LowPart, (ULONG)Dma->Bdl->PhysicalAddress.HighPart);
     if (!NT_SUCCESS(status)) return status;
     if (!SofDmaPublicationGateOpen(Ctx)) return STATUS_DEVICE_NOT_READY;
     ctl = SofCodeLoaderReadControl(Dma->Registers);
@@ -1749,14 +1804,12 @@ static NTSTATUS SofStopIccmaxDma(PSOF_DEVICE_CONTEXT Ctx, SOF_ICCMAX_DMA *Dma)
     if (Dma->Published) {
         UCHAR dmaStatus;
         if (!SofDmaDetachLeaseOwned(Ctx, 0)) return STATUS_DEVICE_NOT_READY;
-        status = SofStopAndDetachBootStream(Ctx, Dma->Registers, &Dma->Bdl, &dmaStatus);
+        status = SofStopAndDetachBootStream(Ctx, Dma->Registers, Dma->Bdl, &dmaStatus);
         if (!NT_SUCCESS(status)) return status;
         if (!SofConfirmDmaDetached(Ctx, 0)) return STATUS_DEVICE_NOT_READY;
-#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
-        SofRetainDmaPair(Ctx, 0, &Dma->Data, &Dma->Bdl);
-#else
-        Dma->Data.Published = FALSE;
-        Dma->Bdl.Published = FALSE;
+#ifndef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+        Dma->Data->Published = FALSE;
+        Dma->Bdl->Published = FALSE;
 #endif
         Dma->Published = FALSE;
         if (dmaStatus & SOF_HDA_SD_STS_DMA_ERRORS) status = STATUS_IO_DEVICE_ERROR;
@@ -1782,8 +1835,16 @@ static NTSTATUS SofStopIccmaxDma(PSOF_DEVICE_CONTEXT Ctx, SOF_ICCMAX_DMA *Dma)
     } else if (Dma->RestorePending) {
         status = STATUS_DEVICE_NOT_READY;
     }
-    SofFreeDmaBuffer(Ctx, &Dma->Bdl);
-    SofFreeDmaBuffer(Ctx, &Dma->Data);
+    /* The ROM pair remains in its original device slot even after detach.
+     * Never call the ordinary free helper on intentionally retained owners. */
+    if (Dma->Data && Dma->Bdl && !Dma->Data->Published && !Dma->Bdl->Published) {
+        SofFreeDmaBuffer(Ctx, Dma->Bdl);
+        SofFreeDmaBuffer(Ctx, Dma->Data);
+        if (!Dma->Data->VirtualAddress && !Dma->Bdl->VirtualAddress) {
+            Dma->Data = NULL;
+            Dma->Bdl = NULL;
+        }
+    }
     return status;
 }
 
@@ -1940,8 +2001,8 @@ SofStartFirmwareBoot(
     return STATUS_NOT_SUPPORTED;
 #else
     SOF_ICCMAX_DMA iccmax = {0};
-    SOF_DMA_BUFFER fwDma = {0};
-    SOF_DMA_BUFFER bdlDma = {0};
+    PSOF_DMA_BUFFER fwDma = NULL;
+    PSOF_DMA_BUFFER bdlDma = NULL;
     SOF_FW_IMAGE_INFO fwInfo = {0};
     PVOID rawFw = NULL;
     ULONG rawFwSize = 0;
@@ -2072,8 +2133,23 @@ SofStartFirmwareBoot(
         return status;
     }
 
+    /* Select the exact descriptor before allocating, and bind its original
+     * device-owned pair.  SD7 on Pujjo; never assume the index blindly. */
+    if (!pj_hda_stream_slot(Ctx->NumCaptureStreams, Ctx->NumPlaybackStreams,
+                            0u, 0u, Ctx->Bar0Length, &streamIndex)) {
+        SofCloseDmaPublicationGate(Ctx);
+        SofFreeFirmwareBuffer(rawFw);
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+    status = SofBindBootDmaPair(Ctx, streamIndex, &fwDma, &bdlDma);
+    if (status != STATUS_SUCCESS || !fwDma || !bdlDma) {
+        SofCloseDmaPublicationGate(Ctx);
+        SofFreeFirmwareBuffer(rawFw);
+        return status == STATUS_SUCCESS ? STATUS_DEVICE_NOT_READY : status;
+    }
+
     /* Allocate Contiguous DMA Buffer for Firmware Payload */
-    status = SofAllocateOwnedDmaBuffer(Ctx, fwInfo.PayloadSize, WdfDmaDirectionWriteToDevice, &fwDma);
+    status = SofAllocateOwnedDmaBuffer(Ctx, fwInfo.PayloadSize, WdfDmaDirectionWriteToDevice, fwDma);
     if (!NT_SUCCESS(status)) {
         char err[128];
         RtlStringCbPrintfA(err, sizeof(err), "[12-ERR] Failed to allocate FW DMA buffer: 0x%08x\n", status);
@@ -2084,19 +2160,19 @@ SofStartFirmwareBoot(
     }
 
     /* Allocate BDL Descriptor List Buffer (4096 bytes) */
-    status = SofAllocateOwnedDmaBuffer(Ctx, 4096, WdfDmaDirectionWriteToDevice, &bdlDma);
+    status = SofAllocateOwnedDmaBuffer(Ctx, 4096, WdfDmaDirectionWriteToDevice, bdlDma);
     if (!NT_SUCCESS(status)) {
         char err[128];
         RtlStringCbPrintfA(err, sizeof(err), "[12-ERR] Failed to allocate BDL DMA buffer: 0x%08x\n", status);
         SofLogBreadcrumb(err);
-        SofFreeDmaBuffer(Ctx, &fwDma);
+        SofFreeDmaBuffer(Ctx, fwDma);
         SofCloseDmaPublicationGate(Ctx);
         SofFreeFirmwareBuffer(rawFw);
         return status;
     }
 
     /* Copy stripped payload into DMA staging memory */
-    RtlCopyMemory(fwDma.VirtualAddress,
+    RtlCopyMemory(fwDma->VirtualAddress,
                   (PUCHAR)rawFw + fwInfo.PayloadOffset,
                   fwInfo.PayloadSize);
 
@@ -2128,8 +2204,8 @@ SofStartFirmwareBoot(
     if (!NT_SUCCESS(status)) goto boot_failed;
 
     /* Configure Code Loader stream on BAR0 */
-    status = SofConfigureCodeLoaderDma(Ctx, &fwDma, &bdlDma, streamTag, &streamIndex);
-    dmaConfigured = fwDma.Published || bdlDma.Published;
+    status = SofConfigureCodeLoaderDma(Ctx, fwDma, bdlDma, streamTag, &streamIndex);
+    dmaConfigured = fwDma->Published || bdlDma->Published;
     if (dmaConfigured)
         streamRegs = bar0 + SOF_HDA_ADSP_LOADER_BASE + streamIndex * SOF_HDA_ADSP_SD_ENTRY_SIZE;
     if (!NT_SUCCESS(status)) {
@@ -2143,7 +2219,7 @@ SofStartFirmwareBoot(
     streamRegs = bar0 + sdOffset;
     dmaConfigured = TRUE;
     status = SofLoaderDmaAddressesMatch(streamRegs,
-        bdlDma.PhysicalAddress.LowPart, (ULONG)bdlDma.PhysicalAddress.HighPart);
+        bdlDma->PhysicalAddress.LowPart, (ULONG)bdlDma->PhysicalAddress.HighPart);
     if (!NT_SUCCESS(status)) goto boot_failed;
     Ctx->DspNeedsPowerDown = TRUE;
     status = SofStartIccmaxDma(Ctx, &iccmax);
@@ -2371,8 +2447,8 @@ SofStartFirmwareBoot(
             readw(streamRegs + SOF_HDA_ADSP_REG_SD_LVI) != 1u ||
             readw(streamRegs + SOF_HDA_ADSP_REG_SD_FORMAT) != SOF_HDA_CL_STREAM_FORMAT ||
             readl(streamRegs + SOF_HDA_ADSP_REG_SD_CBL) != fwInfo.PayloadSize ||
-            readl(streamRegs + SOF_HDA_ADSP_REG_SD_BDLPL) != bdlDma.PhysicalAddress.LowPart ||
-            readl(streamRegs + SOF_HDA_ADSP_REG_SD_BDLPU) != (ULONG)bdlDma.PhysicalAddress.HighPart) {
+            readl(streamRegs + SOF_HDA_ADSP_REG_SD_BDLPL) != bdlDma->PhysicalAddress.LowPart ||
+            readl(streamRegs + SOF_HDA_ADSP_REG_SD_BDLPU) != (ULONG)bdlDma->PhysicalAddress.HighPart) {
             status = STATUS_DEVICE_NOT_READY;
             goto stop_dma;
         }
@@ -2502,7 +2578,7 @@ stop_dma:
     {
         UCHAR dmaStatus;
         NTSTATUS stopStatus = !SofDmaDetachLeaseOwned(Ctx, streamIndex) ? STATUS_DEVICE_NOT_READY :
-            SofStopAndDetachBootStream(Ctx, streamRegs, &bdlDma, &dmaStatus);
+            SofStopAndDetachBootStream(Ctx, streamRegs, bdlDma, &dmaStatus);
         if (!NT_SUCCESS(stopStatus) || SofDeviceRemoved(Ctx)) {
             status = NT_SUCCESS(stopStatus) ? STATUS_DEVICE_NOT_READY : stopStatus;
             goto dma_unconfirmed;
@@ -2511,16 +2587,16 @@ stop_dma:
             status = STATUS_DEVICE_NOT_READY;
             goto dma_unconfirmed;
         }
-#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
-        SofRetainDmaPair(Ctx, streamIndex, &fwDma, &bdlDma);
-#else
-        fwDma.Published = FALSE;
-        bdlDma.Published = FALSE;
+#ifndef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+        fwDma->Published = FALSE;
+        bdlDma->Published = FALSE;
 #endif
         if (NT_SUCCESS(status) && (dmaStatus & SOF_HDA_SD_STS_DMA_ERRORS))
             status = STATUS_IO_DEVICE_ERROR;
         dmaConfigured = FALSE;
-        {
+        /* A setup failure can occur before either shared control was
+         * acquired. Never clear a bit raised by a different owner. */
+        if (Ctx->BootPpBitsAdded & (1u << streamIndex)) {
             PUCHAR ppControl = bar0 + Ctx->PpCapOffset + SOF_HDA_REG_PP_PPCTL;
             ULONG ppctl = readl(ppControl);
             if (ppctl == MAXULONG) {
@@ -2536,7 +2612,7 @@ stop_dma:
             Ctx->BootPpBitsAdded &= ~(1u << streamIndex);
         }
 
-        if (Ctx->SpbCapOffset) {
+        if (Ctx->SpbCapOffset && (Ctx->BootSpibBitsAdded & (1u << streamIndex))) {
             PUCHAR spibBar = bar0 + Ctx->SpbCapOffset;
             PUCHAR spibAddr = spibBar + SOF_HDA_SPIB_BASE + (streamIndex * SOF_HDA_SPIB_INTERVAL) + SOF_HDA_SPIB_SPIB;
             ULONG spbControl = readl(spibBar + SOF_HDA_REG_CL_SPBFIFO_SPBFCCTL);
@@ -2555,14 +2631,17 @@ stop_dma:
                 status = STATUS_DEVICE_NOT_READY;
                 goto boot_failed;
             }
+            Ctx->BootSpibBitsAdded &= ~(1u << streamIndex);
         }
     }
 
     if (!NT_SUCCESS(status)) goto boot_failed;
 
-    /* 8. Cleanup staging DMA buffers */
-    SofFreeDmaBuffer(Ctx, &bdlDma);
-    SofFreeDmaBuffer(Ctx, &fwDma);
+    /* 8. Release only staging pairs that have no remaining publication obligation. */
+    if (!fwDma->Published && !bdlDma->Published) {
+        SofFreeDmaBuffer(Ctx, bdlDma);
+        SofFreeDmaBuffer(Ctx, fwDma);
+    }
 
     status = SofStopIccmaxDma(Ctx, &iccmax);
     if (!NT_SUCCESS(status)) goto boot_failed;
@@ -2655,9 +2734,11 @@ stop_dma:
     }
 boot_failed:
     if (dmaConfigured) goto stop_dma;
-    /* RUN was never issued or was confirmed clear. */
-    SofFreeDmaBuffer(Ctx, &bdlDma);
-    SofFreeDmaBuffer(Ctx, &fwDma);
+    /* A ROM pair may remain published even after the descriptor is detached. */
+    if (!fwDma->Published && !bdlDma->Published) {
+        SofFreeDmaBuffer(Ctx, bdlDma);
+        SofFreeDmaBuffer(Ctx, fwDma);
+    }
 dma_unconfirmed:
     SofCloseDmaPublicationGate(Ctx);
     /* Do not free owned backing on unconfirmed stop. The HAL mapping and
@@ -2669,10 +2750,10 @@ dma_unconfirmed:
     /* ICCMAX must stop even when the code-loader descriptor was lost. */
     if (!NT_SUCCESS(SofStopIccmaxDma(Ctx, &iccmax)))
         SofLogBreadcrumb("[Power] ICCMAX rollback could not be confirmed.\n");
-    if (dmaConfigured || iccmax.Published || iccmax.RestorePending) {
+    if (dmaConfigured || iccmax.Published || iccmax.RestorePending ||
+        Ctx->BootSpibBitsAdded) {
         Ctx->BootDmaStopUnconfirmed = TRUE;
-        if (dmaConfigured) SofRetainDmaPair(Ctx, streamIndex, &fwDma, &bdlDma);
-        if (iccmax.Published) SofRetainDmaPair(Ctx, 0, &iccmax.Data, &iccmax.Bdl);
+        /* Both pairs already reside in their original device-owned slots. */
         SofRetryRetainedDma(Ctx);
         SofLogBreadcrumb("[DMA] DMA detach failed. Session quarantined.\n");
     }
