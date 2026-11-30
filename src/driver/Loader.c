@@ -491,7 +491,10 @@ NTSTATUS SofAllocateOwnedDmaBuffer(PSOF_DEVICE_CONTEXT Ctx, ULONG Size,
     NTSTATUS status;
     PDMA_ADAPTER adapter;
     if (!DmaBuf) return STATUS_INVALID_PARAMETER;
-    RtlZeroMemory(DmaBuf, sizeof(*DmaBuf));
+    /* The destination belongs to its current mapping until release completes. */
+    if (DmaBuf->Mdl || DmaBuf->OwnedAdapter || DmaBuf->VirtualAddress ||
+        DmaBuf->CommonBuffer || DmaBuf->Published || DmaBuf->OwnedMappedBytes)
+        return STATUS_DEVICE_BUSY;
     if (!Ctx || !Ctx->DmaEnabler || Ctx->BootDmaStopUnconfirmed ||
         Ctx->AudioDmaFaulted || SofDeviceRemoved(Ctx))
         return STATUS_INVALID_DEVICE_STATE;

@@ -135,6 +135,7 @@ body += r"""
 #define _In_
 #define _Inout_
 #define STATUS_INVALID_DEVICE_STATE -7
+#define STATUS_DEVICE_BUSY -8
 typedef int WDF_DMA_DIRECTION;
 typedef struct {
  PMDL Mdl; PDMA_ADAPTER OwnedAdapter; ULONG OwnedMappedBytes, Size;
@@ -198,6 +199,9 @@ int main(void) {
  assert(SofAllocateOwnedDmaBuffer(&c,7001,0,&b)==0);
  assert(b.Mdl && b.VirtualAddress && b.OwnedMappedBytes==8192 && !b.CommonBuffer);
  assert(b.Size==7001 && b.OwnedAdapter==&adapter);
+ PMDL original=b.Mdl;
+ assert(SofAllocateOwnedDmaBuffer(&c,4096,1,&b)==STATUS_DEVICE_BUSY);
+ assert(b.Mdl==original && b.Size==7001 && attempts==1 && !unmapped);
  b.Published=1;
  SofFreeDmaBuffer(&c,&b);
  assert(!released && !unmapped && b.Published && b.Mdl);
