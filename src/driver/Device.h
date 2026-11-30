@@ -260,6 +260,8 @@ typedef struct _SOF_DEVICE_CONTEXT {
     BOOLEAN             RomFlushPositionProgrammed;
     BOOLEAN             RomFlushAttempted;
     BOOLEAN             RomFlushCompleted;
+    volatile LONG       FirmwareBootClaimed; /* One attempt per device lifetime, including rollback. */
+    volatile LONG       RomCleanupActive; /* Serializes inspection and retirement of DMA owners. */
     volatile LONG       RomDrainReleaseStarted; /* One release attempt per original device generation. */
     BOOLEAN             BootDmaStopUnconfirmed;
     /* Atomic admission/descriptor ledger: bits 0..29 own published or

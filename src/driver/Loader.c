@@ -1715,7 +1715,7 @@ static BOOLEAN SofRomDrainAdapterValid(PSOF_DMA_BUFFER Owner)
  * the cold audit. Validate ALL original owners before asking for the
  * drain lease. A successful lease must remain valid through every
  * unmap/backing release, not just at a moment before the first free. */
-NTSTATUS SofRomDrainAndRelease(PSOF_DEVICE_CONTEXT Ctx)
+static NTSTATUS SofReleaseRomOwners(PSOF_DEVICE_CONTEXT Ctx)
 {
     PSOF_DMA_BUFFER owners[5] = {0};
     ULONG slots[5] = {0}; /* MAXULONG denotes independent position buffer. */
@@ -1817,6 +1817,14 @@ NTSTATUS SofRomDrainAndRelease(PSOF_DEVICE_CONTEXT Ctx)
     return STATUS_SUCCESS;
 }
 
+NTSTATUS SofRomDrainAndRelease(PSOF_DEVICE_CONTEXT Ctx)
+{
+    if (InterlockedCompareExchange(&Ctx->RomCleanupActive, 1, 0))
+        return STATUS_DEVICE_NOT_READY;
+    NTSTATUS status = SofReleaseRomOwners(Ctx);
+    InterlockedExchange(&Ctx->RomCleanupActive, 0);
+    return status;
+}
 #endif
 
 #ifdef PUJJO_DMIC_ROM_PREFLIGHT
@@ -2359,6 +2367,9 @@ SofStartFirmwareBoot(
         !pj_ipc4_mmio_span_valid(Ctx->Bar4Length, Ctx->HwDesc->RomStatusReg, 4u) ||
         !pj_ipc4_mmio_span_valid(Ctx->Bar4Length, Ctx->HwDesc->RomErrorReg, 4u))
         return STATUS_INVALID_BUFFER_SIZE;
+
+    if (InterlockedCompareExchange(&Ctx->FirmwareBootClaimed, 1, 0) != 0)
+        return STATUS_DEVICE_BUSY;
 
     /* Do not reset active ownership or a latched IPC fault. */
     KeAcquireSpinLock(&Ctx->IpcLock, &oldIrql);

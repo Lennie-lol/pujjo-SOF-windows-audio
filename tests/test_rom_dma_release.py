@@ -57,7 +57,7 @@ typedef struct {
 } SOF_DMA_BUFFER, *PSOF_DMA_BUFFER;
 typedef struct { SOF_DMA_BUFFER Data, Bdl; } PAIR;
 typedef struct {
-    volatile LONG RomDmaAwaitingDrain, RomDrainReleaseStarted;
+    volatile LONG RomDmaAwaitingDrain, RomDrainReleaseStarted, RomCleanupActive;
     BOOLEAN RomFlushPositionAwaitingDrain, RomFlushCompleted;
     BOOLEAN DspNeedsPowerDown, IrqMaskNeeded, IrqArmed;
     ULONG BootIntBitsAdded, BootPpBitsAdded, BootSpibBitsAdded;
@@ -72,6 +72,7 @@ static LONG InterlockedCompareExchange(volatile LONG *p,LONG v,LONG expected) {
     __atomic_compare_exchange_n(p,&expected,v,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);
     return expected;
 }
+#define InterlockedExchange(p,v) __atomic_exchange_n(p,v,__ATOMIC_SEQ_CST)
 static LONG InterlockedAnd(volatile LONG *p,LONG v) {return __atomic_fetch_and(p,v,__ATOMIC_SEQ_CST);}
 static int KeGetCurrentIrql(void) {return irql;}
 static int SofRomFlushLeaseValid(PSOF_DEVICE_CONTEXT c) {return c->valid && !c->removed;}
@@ -120,6 +121,7 @@ static void reset(PSOF_DEVICE_CONTEXT c) {
 """
 provider = r"""
 static int mode;
+NTSTATUS SofRomDrainAndRelease(PSOF_DEVICE_CONTEXT);
 static void release_lease(PVOID c) {
     assert(c && held);
     held=0; ++releases;
@@ -132,6 +134,9 @@ static NTSTATUS SofAcquirePlatformRomDrainLease(PSOF_DEVICE_CONTEXT c,
     assert(count==1 || count==3 || count==5);
     assert(owners[count-1]==&c->RomFlushPosition);
     for (ULONG i=0;i<count;++i) assert(owners[i]->Published);
+    assert(SofRomDrainAndRelease(c)==STATUS_DEVICE_NOT_READY);
+    if (mode==5) return 258; /* STATUS_TIMEOUT */
+    if (mode==6) { c->removed=TRUE; return -4; }
     if (mode==1) return STATUS_NOT_SUPPORTED;
     if (mode==2) return 1; /* Informational status is not a grant. */
     if (mode==3) return STATUS_SUCCESS; /* Missing release callback. */
@@ -169,6 +174,12 @@ int main(void) {
         unchanged(&c);
         assert(calls==1 && releases==0);
         assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_NOT_READY && calls==1);
+    }
+    for (int m=5;m<=6;++m) {
+        reset(&c); mode=m;
+        assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_NOT_READY);
+        unchanged(&c);
+        assert(calls==1 && !releases && !c.RomCleanupActive);
     }
     reset(&c); mode=4;
     assert(SofRomDrainAndRelease(&c)==STATUS_SUCCESS && c.removed && freed==5 && releases==1);
