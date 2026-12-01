@@ -213,7 +213,7 @@ print("PASS: code loader BAR preflight, required reset acknowledgment and polled
 # Exercise the production control helpers against an HDA DWORD whose upper
 # byte implements write-one-to-clear status.
 loader_source=(root/"src/driver/Loader.c").read_text()
-control_helpers=loader_source.split("static ULONG SofCodeLoaderReadControl(",1)[1].split("\n/**",1)[0]
+control_helpers=loader_source.split("static ULONG SofCodeLoaderReadControl(",1)[1].split("/* The code loader polls SD_STS",1)[0]
 control_fixture=r'''
 #include <assert.h>
 #include <stdint.h>

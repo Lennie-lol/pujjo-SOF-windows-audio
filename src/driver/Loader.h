@@ -257,6 +257,7 @@ VOID SofFreeDmaBuffer(
  * @param[in]  BdlDmaBuf      Pointer to DMA buffer containing the 2-entry BDL table.
  * @param[in]  StreamTag      Stream tag number to program in SD_CTL (typically 1).
  * @param[out] OutStreamIndex Optional pointer to receive selected stream index.
+ * @param[out] OutExpectedControl Optional pointer to receive the exact configured SD_CTL.
  * @return STATUS_SUCCESS on success, or an NTSTATUS error code.
  */
 NTSTATUS SofConfigureCodeLoaderDma(
@@ -264,7 +265,8 @@ NTSTATUS SofConfigureCodeLoaderDma(
     _Inout_ PSOF_DMA_BUFFER FwDmaBuf,
     _Inout_ PSOF_DMA_BUFFER BdlDmaBuf,
     _In_ ULONG StreamTag,
-    _Out_opt_ PULONG OutStreamIndex
+    _Out_opt_ PULONG OutStreamIndex,
+    _Out_opt_ PULONG OutExpectedControl
 );
 
 /**

@@ -15,6 +15,10 @@ functions = loader[loader.index("static NTSTATUS SofLoaderDmaAddressesMatch("):
                    loader.index("static NTSTATUS SofQueryBootedFirmwareVersion(")]
 setup_start = loader.index("NTSTATUS\nSofConfigureCodeLoaderDma(")
 loader_setup = loader[setup_start:loader.index("\n}", setup_start) + 2]
+pre_run_start = loader.index("static BOOLEAN SofCodeLoaderPreRunMatches(")
+pre_run = loader[pre_run_start:loader.index("\n}", pre_run_start) + 2]
+assert boot.count("SofCodeLoaderPreRunMatches(") == 2
+assert boot.index("SofCodeLoaderPreRunMatches(ctlReadback") < boot.index("SofCodeLoaderPreRunMatches(ctlVal") < boot.index("ctlVal |= SOF_HDA_SD_CTL_DMA_START;")
 assert loader_setup.index("SofClaimDmaPublication") < loader_setup.index("SofCodeLoaderWriteControl")
 
 shim = r"""
@@ -338,18 +342,21 @@ int main(void) {
         *bdl=(SOF_DMA_BUFFER){.VirtualAddress=storage[1],.Mdl=storage[1],
             .OwnedAdapter=&session,.PhysicalAddress.QuadPart=0x1235000,.Size=PAGE_SIZE};
         SOF_DMA_BUFFER stack=*data;
-        assert(SofConfigureCodeLoaderDma(&session,&stack,bdl,1,&slot)==STATUS_INVALID_PARAMETER);
+        assert(SofConfigureCodeLoaderDma(&session,&stack,bdl,1,&slot,NULL)==STATUS_INVALID_PARAMETER);
         assert(!SofDmaPublishedSlots(&session));
         if (failure==1) drop=bar+0x160; /* SRST ignores write */
         if (failure==2) drop=bar+0x178; /* BDL lower ignores write */
         foreign_after_reset=(failure==3);
-        NTSTATUS status=SofConfigureCodeLoaderDma(&session,data,bdl,1,&slot);
+        NTSTATUS status=SofConfigureCodeLoaderDma(&session,data,bdl,1,&slot,NULL);
         foreign_after_reset=0;
         assert(slot==7 && data->Published && bdl->Published);
         assert(SofDmaPublishedSlots(&session)==(1u<<7) && session.RomDmaAwaitingDrain==(1u<<7));
         if (failure==1) assert(status==STATUS_IO_TIMEOUT && !readl(bar+0x178));
         if (failure==2) assert(!readl(bar+0x178));
-        if (!failure) assert(status==STATUS_SUCCESS && readl(bar+0x178)==0x1235000);
+        if (!failure) {
+            assert(status==STATUS_SUCCESS && readl(bar+0x178)==0x1235000);
+            assert(SofCodeLoaderPreRunMatches(readl(bar+0x160),1u<<20,readl(bar+SOF_HDA_INTCTL),7));
+        }
         if (failure==3) assert(status==STATUS_DEVICE_BUSY && !readl(bar+0x178) &&
                                readl(bar+0x204)==(SOF_HDA_PPCTL_GPROCEN | (1u<<7)) &&
                                !session.BootPpBitsAdded && !session.BootSpibBitsAdded &&
@@ -423,10 +430,27 @@ int main(void) {
         .OwnedAdapter=&loaderCtx, .PhysicalAddress.QuadPart=0x1234000, .Size=PAGE_SIZE};
     SOF_DMA_BUFFER list = {.VirtualAddress=storage[1], .Mdl=storage[1],
         .OwnedAdapter=&loaderCtx, .PhysicalAddress.QuadPart=0x1235000, .Size=PAGE_SIZE};
-    ULONG loaderSlot;
-    assert(SofConfigureCodeLoaderDma(&loaderCtx,&fw,&list,1,&loaderSlot)==STATUS_SUCCESS);
+    ULONG loaderSlot, expectedControl;
+    assert(SofConfigureCodeLoaderDma(&loaderCtx,&fw,&list,1,&loaderSlot,&expectedControl)==STATUS_SUCCESS);
     assert(loaderSlot==7 && SofDmaPublishedSlots(&loaderCtx)==(1u<<7));
     assert(readl(bar+0x160)==(1u<<20 | SOF_HDA_SD_CTL_TRAFFIC_PRIORITY));
+    /* Exercise the very same pre-RUN predicate on the configured TP-set
+       SD7, not just the cold idle and setup routines. */
+    ULONG route=readl(bar+SOF_HDA_INTCTL);
+    assert(expectedControl==(1u<<20 | SOF_HDA_SD_CTL_TRAFFIC_PRIORITY));
+    assert(route==(SOF_HDA_INT_GLOBAL_EN|SOF_HDA_INT_CTRL_EN));
+    assert(SofCodeLoaderPreRunMatches(readl(bar+0x160),expectedControl,route,7));
+    assert(!SofCodeLoaderPreRunMatches(expectedControl^SOF_HDA_SD_CTL_TRAFFIC_PRIORITY,expectedControl,route,7));
+    assert(!SofCodeLoaderPreRunMatches(expectedControl|2u,expectedControl,route,7));
+    assert(!SofCodeLoaderPreRunMatches(expectedControl|1u,expectedControl,route,7));
+    assert(!SofCodeLoaderPreRunMatches(expectedControl^(1u<<20),expectedControl,route,7));
+    assert(!SofCodeLoaderPreRunMatches(expectedControl,expectedControl,route|(1u<<7),7));
+    assert(!SofCodeLoaderPreRunMatches(expectedControl,expectedControl,route&~SOF_HDA_INT_GLOBAL_EN,7));
+    assert(!SofCodeLoaderPreRunMatches(expectedControl,expectedControl,route&~SOF_HDA_INT_CTRL_EN,7));
+    assert(!SofCodeLoaderPreRunMatches(MAXULONG,expectedControl,route,7));
+    assert(!SofCodeLoaderPreRunMatches(expectedControl,expectedControl,MAXULONG,7));
+    assert(!SofCodeLoaderPreRunMatches(expectedControl,expectedControl,route,32));
+    assert(SofCodeLoaderPreRunMatches(1u<<20,1u<<20,route,7));
     assert(readl(bar+0x178)==list.PhysicalAddress.LowPart);
     assert(storage[1][0].AddrLow==fw.PhysicalAddress.LowPart);
     assert(storage[1][1].AddrLow==fw.PhysicalAddress.LowPart+PAGE_SIZE/2u);
@@ -634,7 +658,7 @@ with tempfile.TemporaryDirectory() as temp:
     end = acquire.index("#endif", begin)
     acquire = acquire[:begin] + acquire[end:]
     retained = loader[loader.index("VOID SofRetainDmaPair("):loader.index("#if defined(PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT) && !defined(PUJJO_DSP_BOOT_DIAGNOSTIC)", loader.index("VOID SofRetryRetainedDma("))]
-    src.write_text(shim + ledger + restore + acquire + loader_setup + "\n" + functions + retained + cases)
+    src.write_text(shim + ledger + restore + acquire + pre_run + "\n" + loader_setup + "\n" + functions + retained + cases)
     for defines in ([], ["-DPUJJO_DMIC_ROM_BOOT_CANDIDATE"]):
         subprocess.run([os.environ.get("CC", "cc"), *defines, "-std=c11", "-Wall", "-Wextra",
                     "-Werror", *shlex.split(os.environ.get("CFLAGS", "")),

@@ -781,6 +781,18 @@ static VOID SofCodeLoaderWriteControl(_In_ PUCHAR StreamRegs, _In_ ULONG Value)
                          Value & 0x00FFFFFFu);
 }
 
+/* The code loader polls SD_STS; only the controller/IPC IRQ route is
+ * enabled. Compare against the exact post-reset TP and tag we programmed. */
+static BOOLEAN SofCodeLoaderPreRunMatches(ULONG Control, ULONG ExpectedControl,
+    ULONG Intctl, ULONG StreamIndex)
+{
+    const ULONG global = SOF_HDA_INT_GLOBAL_EN | SOF_HDA_INT_CTRL_EN;
+    if (StreamIndex >= 30u || Control == MAXULONG || Intctl == MAXULONG)
+        return FALSE;
+    return Control == ExpectedControl &&
+        (Intctl & (global | (1u << StreamIndex))) == global;
+}
+
 /**
  * @brief Configures HD-A Code Loader decoupled DMA registers and Buffer Descriptor List.
  *
@@ -795,7 +807,7 @@ static VOID SofCodeLoaderWriteControl(_In_ PUCHAR StreamRegs, _In_ ULONG Value)
  *  7. Clears status flags (BCIS, FIFOE, DESE).
  *  8. Programs Cyclic Buffer Length (SD_CBL), Stream Format (SD_FORMAT = 0x40, 32-bit,
  *     48kHz, mono), Last Valid Index (SD_LVI = 1), and BDL base addresses (SD_BDLPL/PU).
- *  9. Programs stream tag (tag 1) and enables stream interrupt in SD_CTL and INTCTL.
+ *  9. Programs stream tag (tag 1), preserving TP and masking stream interrupts.
  * 10. Programs Software Position in Buffer (SPIB) credit to allow decoupled DMA engine
  *     to stream the entire buffer without early wrap-around.
  *
@@ -804,6 +816,7 @@ static VOID SofCodeLoaderWriteControl(_In_ PUCHAR StreamRegs, _In_ ULONG Value)
  * @param[in]  BdlDmaBuf      Pointer to DMA buffer containing the 2-entry BDL table.
  * @param[in]  StreamTag      Stream tag number to program in SD_CTL (typically 1).
  * @param[out] OutStreamIndex Optional pointer to receive selected stream index.
+ * @param[out] OutExpectedControl Optional pointer to receive the exact configured SD_CTL.
  * @return STATUS_SUCCESS on success, or an NTSTATUS failure code.
  */
 NTSTATUS
@@ -812,7 +825,8 @@ SofConfigureCodeLoaderDma(
     _Inout_ PSOF_DMA_BUFFER FwDmaBuf,
     _Inout_ PSOF_DMA_BUFFER BdlDmaBuf,
     _In_ ULONG StreamTag,
-    _Out_opt_ PULONG OutStreamIndex
+    _Out_opt_ PULONG OutStreamIndex,
+    _Out_opt_ PULONG OutExpectedControl
 )
 {
     PUCHAR bar0;
@@ -833,6 +847,7 @@ SofConfigureCodeLoaderDma(
     char bmsg[256];
 
     if (OutStreamIndex) *OutStreamIndex = 0;
+    if (OutExpectedControl) *OutExpectedControl = MAXULONG;
     if (!SofDmaPublicationGateOpen(Ctx)) return STATUS_DEVICE_NOT_READY;
     if (!Ctx || !Ctx->Bar0VirtualAddress || !FwDmaBuf || !BdlDmaBuf ||
         !FwDmaBuf->Mdl || !BdlDmaBuf->Mdl ||
@@ -1068,7 +1083,13 @@ SofConfigureCodeLoaderDma(
                "[SOF] Code Loader DMA programmed: StreamIndex=%u (offset 0x%x), StreamTag=%u, BufferSize=0x%x\n",
                streamIndex, sdOffset, StreamTag, FwDmaBuf->Size);
 
+    /* This is the same control/route contract enforced immediately before
+     * RUN after ROM initialization. Never return an unverified setup. */
+    if (!SofCodeLoaderPreRunMatches(SofCodeLoaderReadControl(streamRegs), ctl,
+            readl(bar0 + SOF_HDA_INTCTL), streamIndex))
+        return STATUS_DEVICE_NOT_READY;
     if (OutStreamIndex) *OutStreamIndex = streamIndex;
+    if (OutExpectedControl) *OutExpectedControl = ctl;
     return STATUS_SUCCESS;
 }
 
@@ -2335,6 +2356,7 @@ SofStartFirmwareBoot(
     PUCHAR bar4;
     PUCHAR bar0;
     ULONG streamTag = 1;
+    ULONG expectedControl = MAXULONG;
     ULONG streamIndex = 0;
     ULONG sdOffset;
     PUCHAR streamRegs = NULL;
@@ -2536,7 +2558,7 @@ SofStartFirmwareBoot(
     if (status != STATUS_SUCCESS) goto boot_failed;
 #endif
     /* Configure Code Loader stream on BAR0 */
-    status = SofConfigureCodeLoaderDma(Ctx, fwDma, bdlDma, streamTag, &streamIndex);
+    status = SofConfigureCodeLoaderDma(Ctx, fwDma, bdlDma, streamTag, &streamIndex, &expectedControl);
     dmaConfigured = fwDma->Published || bdlDma->Published;
     if (dmaConfigured)
         streamRegs = bar0 + SOF_HDA_ADSP_LOADER_BASE + streamIndex * SOF_HDA_ADSP_SD_ENTRY_SIZE;
@@ -2770,9 +2792,7 @@ SofStartFirmwareBoot(
         ULONG spbctl = readl(bar0 + Ctx->SpbCapOffset + SOF_HDA_REG_CL_SPBFIFO_SPBFCCTL);
         ULONG spib = readl(bar0 + Ctx->SpbCapOffset + SOF_HDA_SPIB_BASE +
                           streamIndex * SOF_HDA_SPIB_INTERVAL + SOF_HDA_SPIB_SPIB);
-        if (ctlReadback != (streamTag << 20) ||
-            route == MAXULONG || (route & (SOF_HDA_INT_GLOBAL_EN | SOF_HDA_INT_CTRL_EN |
-                (1u << streamIndex))) != (SOF_HDA_INT_GLOBAL_EN | SOF_HDA_INT_CTRL_EN) ||
+        if (!SofCodeLoaderPreRunMatches(ctlReadback, expectedControl, route, streamIndex) ||
             ppctl == MAXULONG || (ppctl & required) != required ||
             spbctl == MAXULONG || !(spbctl & (1u << streamIndex)) ||
             spib != fwInfo.PayloadSize ||
@@ -2787,8 +2807,8 @@ SofStartFirmwareBoot(
     }
     {
         ULONG ctlVal = SofCodeLoaderReadControl(streamRegs);
-        if (ctlVal == 0xFFFFFFFFu ||
-            (ctlVal & (SOF_HDA_SD_CTL_DMA_START | SOF_HDA_SD_CTL_DMA_RESET))) {
+        if (!SofCodeLoaderPreRunMatches(ctlVal, expectedControl,
+                readl(bar0 + SOF_HDA_INTCTL), streamIndex)) {
             status = STATUS_DEVICE_NOT_READY;
             goto dma_unconfirmed;
         }
