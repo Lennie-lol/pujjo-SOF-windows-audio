@@ -65,7 +65,7 @@ assert d0.index("return bootStatus;") < d0.index("SofPublishAudioChild(") < d0.i
 assert d0.index("if (!NT_SUCCESS(portStatus))") < d0.index("NTSTATUS restoreStatus = SofRestoreBootController(ctx)") < d0.index("return NT_SUCCESS(restoreStatus) ? portStatus : restoreStatus;")
 assert "SofSdwEnumerateChildren(" not in device and "SofHdaSendVerb(" not in device
 assert "SofVerifyAdlNIpc4Candidate(rawFw, rawFwSize)" in boot
-assert boot.index("SofVerifyAdlNIpc4Candidate(rawFw, rawFwSize)") < boot.index("SofAllocateDmaBuffer(")
+assert boot.index("SofVerifyAdlNIpc4Candidate(rawFw, rawFwSize)") < boot.index("SofAllocateOwnedDmaBuffer(")
 assert boot.index("SofQueryBootedFirmwareVersion(Ctx, &fwInfo)") < boot.index("return STATUS_SUCCESS;")
 assert d0.count("ipcFaulted = ctx->IpcFaulted || ctx->FwState != SOF_FW_BOOT_COMPLETE;") == 1
 assert d0.index("return STATUS_DEVICE_NOT_READY;",d0.index("bootStatus =")) < d0.index("WdfTimerStart(")
@@ -85,9 +85,11 @@ assert "All on-demand pipelines verified" not in d0
 print("PASS: cold boot ownership and no speculative audio activation on D0 entry")
 
 ack=boot[boot.index("/* Wait for ROM IPC ACK"):boot.index("/* Acknowledge ROM")]
-assert "ack == 0xFFFFFFFFu" in ack and "if (timeout == 2000u)" in ack
+assert "ack == 0xFFFFFFFFu" in ack and "if (timeout == 2000u || SofRomPollExpired(pollStart, 2000u))" in ack
 stop=boot[boot.index("stop_dma:"):boot.index("/* Re-read the ROM state AFTER")]
-assert stop.index("!(ctlVal & SOF_HDA_SD_CTL_DMA_START)") < stop.index("goto dma_unconfirmed;", stop.index("if (timeout == 500u)")) < stop.index("SofFreeDmaBuffer")
+detach = loader.split("static NTSTATUS SofStopAndDetachBootStream(", 1)[1].split("\n}", 1)[0]
+assert detach.index("!(ctl & SOF_HDA_SD_CTL_DMA_START)") < detach.index("if (attempt == 1000u)") < detach.index("writel(0, Registers + SOF_HDA_ADSP_REG_SD_BDLPL)")
+assert stop.index("SofStopAndDetachBootStream(") < stop.index("goto dma_unconfirmed;") < stop.index("SofFreeDmaBuffer")
 assert "SofFreeDmaBuffer" not in boot.split("dma_unconfirmed:",1)[1]
 assert "ExWaitForRundownProtectionRelease" in ipc
 entry = ipc.split("NTSTATUS\nSofIpcSendMessage(",1)[1].split("\n}",1)[0]
@@ -95,8 +97,8 @@ assert entry.index("ExAcquireRundownProtection") < entry.index("SofIpcSendWhileP
 assert device.index("SofDisconnectAudioChild(ctx)", device.index("SofEvtDeviceD0Exit(")) < device.index("powerStatus = SofPowerDownDsp(ctx)", device.index("SofEvtDeviceD0Exit("))
 
 # SPIB teardown follows confirmed RUN clear and rejects inaccessible MMIO.
-spib_stop = stop.split("if (Ctx->SpbCapOffset)",1)[1]
-assert stop.index("if (timeout == 500u)") < stop.index("ULONG spbControl = readl(")
+spib_stop = stop.split("if (Ctx->SpbCapOffset &&",1)[1]
+assert stop.index("SofStopAndDetachBootStream(") < stop.index("ULONG spbControl = readl(")
 assert spib_stop.index("if (spbControl == 0xFFFFFFFFu)") < spib_stop.index("goto boot_failed;") < spib_stop.index("writel(0, spibAddr)")
 assert "writel(spbControl & ~(1u << streamIndex)" in spib_stop
 assert "writel(readl(" not in spib_stop
@@ -140,7 +142,10 @@ typedef int NTSTATUS;
 #define HDA_DSP_REG_ADSPCS 4u
 typedef struct { int IsAce; } HW;
 typedef struct { HW *HwDesc; void *Bar4VirtualAddress; ULONG Bar4Length; } CTX, *PSOF_DEVICE_CONTEXT;
-static ULONG reg, pending, delay, reads, writes, stall_calls, vanish, stuck;
+static ULONG reg, pending, delay, reads, writes, stall_calls, vanish, stuck, remove_at_read;
+static bool SofDeviceRemoved(CTX *ctx) {
+    return ctx && remove_at_read && reads >= remove_at_read;
+}
 static int pj_ipc4_mmio_span_valid(ULONG size, ULONG offset, ULONG bytes) {
     return offset <= size && bytes <= size-offset;
 }
@@ -156,7 +161,7 @@ static void SofDspWrite32(void *base, ULONG off, ULONG value) {
     ++writes; pending=value; if (!stuck) delay=3;
 }
 static void KeStallExecutionProcessor(ULONG us) { assert(us==10u);++stall_calls; }
-static void init(ULONG value) {reg=value;pending=delay=reads=writes=stall_calls=vanish=stuck=0;}
+static void init(ULONG value) {reg=value;pending=delay=reads=writes=stall_calls=vanish=stuck=remove_at_read=0;}
 '''
 cases = r'''
 int main(void) {
@@ -166,6 +171,8 @@ int main(void) {
     init(0x201); assert(SofCavsCoreTransition(&ctx,1,1,0x200,0x200)==0 && writes==0);
     init(UINT32_MAX); assert(SofCavsCoreTransition(&ctx,1,1,0,0)==STATUS_DEVICE_NOT_READY && writes==0);
     init(0); vanish=2; assert(SofCavsCoreTransition(&ctx,1,1,0,0)==STATUS_DEVICE_NOT_READY && writes==1);
+    init(0); remove_at_read=1; assert(SofCavsCoreTransition(&ctx,1,1,0,0)==STATUS_DEVICE_NOT_READY && !writes);
+    init(0); remove_at_read=2; assert(SofCavsCoreTransition(&ctx,1,1,0,0)==STATUS_DEVICE_NOT_READY && writes==1 && reads==2);
     init(0); stuck=1; assert(SofCavsCoreTransition(&ctx,1,1,0,0)==STATUS_IO_TIMEOUT && stall_calls==5000 && writes==1);
     init(0); assert(SofCavsCoreTransition(&ctx,1,1,0x200,0x200)==STATUS_IO_TIMEOUT && writes==1);
     init(0); ctx.Bar4Length=7; assert(SofCavsCoreTransition(&ctx,1,1,0,0)==STATUS_INVALID_BUFFER_SIZE && !reads && !writes);
@@ -185,7 +192,7 @@ assert core_start.index('SofCavsCoreTransition(Ctx, reset, 0') < core_start.inde
 assert boot.index('SofStartIccmaxDma(Ctx, &iccmax)') < boot.index('SofCavsCoreTransition(Ctx, HDA_DSP_ADSPCS_SPA_MASK(1)') < boot.index('SofDspWrite32(bar4, Ctx->HwDesc->HipcIdr, ipcHdr)')
 assert boot.index('SofStopIccmaxDma(Ctx, &iccmax)') < boot.index('KeWaitForSingleObject(&Ctx->FwReadyEvent')
 iccmax=loader.split('static NTSTATUS SofStopIccmaxDma(',1)[1].split('static NTSTATUS SofQueryBootedFirmwareVersion',1)[0]
-assert iccmax.index('if (attempt == 500u) return STATUS_IO_TIMEOUT;') < iccmax.index('Dma->Published = FALSE;') < iccmax.index('SofFreeDmaBuffer(')
+assert iccmax.index('SofStopAndDetachBootStream(') < iccmax.index('Dma->Published = FALSE;') < iccmax.index('SofFreeDmaBuffer(')
 print('PASS: cAVS register transitions reject timeout, missing acknowledgement, and disappearing MMIO')
 
 # Execute actual descriptor readback logic against host-only MMIO doubles.
@@ -236,9 +243,13 @@ with tempfile.TemporaryDirectory(prefix='pj_loader_bdl_') as d:
                     *shlex.split(os.environ.get('CFLAGS','')),str(src),'-o',str(exe)],check=True,timeout=60)
     subprocess.run([str(exe)],check=True,timeout=10)
 assert boot.index('dmaConfigured = TRUE;') < boot.index('SofLoaderDmaAddressesMatch(streamRegs,') < boot.index('SofStartIccmaxDma(Ctx, &iccmax)')
-assert stop.index('writel(0, streamRegs + SOF_HDA_ADSP_REG_SD_BDLPU)') < stop.index('SofLoaderDmaAddressesMatch(streamRegs, 0, 0)') < stop.index('dmaConfigured = FALSE;')
-assert 'goto dma_unconfirmed;' in stop.split('SofLoaderDmaAddressesMatch(streamRegs, 0, 0)',1)[1].split('dmaConfigured = FALSE;',1)[0]
-assert iccmax.index('SofLoaderDmaAddressesMatch(Dma->Registers, 0, 0)') < iccmax.index('Dma->Published = FALSE;')
+assert detach.index('writel(0, Registers + SOF_HDA_ADSP_REG_SD_BDLPU)') < detach.index('SofLoaderDmaAddressesMatch(Registers, 0, 0)') < detach.rindex('SofCodeLoaderReadControl(Registers)')
+assert stop.index('SofStopAndDetachBootStream(') < stop.index('dmaConfigured = FALSE;')
+assert "if (Ctx->BootPpBitsAdded & (1u << streamIndex))" in stop
+assert "if (Ctx->SpbCapOffset && (Ctx->BootSpibBitsAdded & (1u << streamIndex)))" in stop
+assert stop.index("readl(spibAddr) != 0") < stop.index("Ctx->BootSpibBitsAdded &= ~(1u << streamIndex)")
+assert 'goto dma_unconfirmed;' in stop.split('SofStopAndDetachBootStream(',1)[1].split('dmaConfigured = FALSE;',1)[0]
+assert iccmax.index('SofStopAndDetachBootStream(Ctx, Dma->Registers, Dma->Bdl, &dmaStatus)') < iccmax.index('Dma->Published = FALSE;')
 iccmax_start=loader.split('static NTSTATUS SofStartIccmaxDma(',1)[1].split('static NTSTATUS SofStopIccmaxDma(',1)[0]
-assert iccmax_start.index('SofLoaderDmaAddressesMatch(Dma->Registers,') < iccmax_start.index('SofCodeLoaderWriteControl(Dma->Registers, SOF_HDA_SD_CTL_DMA_START)')
+assert iccmax_start.index('SofLoaderDmaAddressesMatch(Dma->Registers,') < iccmax_start.index('SofCodeLoaderWriteControl(Dma->Registers,')
 print('PASS: loader and ICCMAX BDL publication and detachment readback')
