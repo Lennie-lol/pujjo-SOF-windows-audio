@@ -429,14 +429,18 @@ static VOID SofReleaseUnpublishedMdlDma(PDMA_ADAPTER Adapter, SOF_MDL_DMA_BUFFER
 }
 
 static NTSTATUS SofAllocateUnpublishedMdlDma(PDMA_ADAPTER Adapter, ULONG Bytes,
-    BOOLEAN Dma64, SOF_MDL_DMA_BUFFER *Buffer)
+    BOOLEAN Dma64, DMA_COMMON_BUFFER_EXTENDED_CONFIGURATION_ACCESS_TYPE Access,
+    SOF_MDL_DMA_BUFFER *Buffer)
 {
+    DMA_COMMON_BUFFER_EXTENDED_CONFIGURATION config = {0};
     PHYSICAL_ADDRESS low = {0}, high = {0}, skip = {0};
     NTSTATUS status;
 
     if (!Buffer) return STATUS_INVALID_PARAMETER;
     RtlZeroMemory(Buffer, sizeof(*Buffer));
-    if (!Bytes || Bytes > PJ_DMA_MAX_BYTES) return STATUS_INVALID_PARAMETER;
+    if (!Bytes || Bytes > PJ_DMA_MAX_BYTES ||
+        (Access != CommonBufferHardwareAccessReadOnly &&
+         Access != CommonBufferHardwareAccessWriteOnly)) return STATUS_INVALID_PARAMETER;
     /* The tail of this versioned DMA_OPERATIONS table is optional. */
     if (!Adapter || !Adapter->DmaOperations ||
         Adapter->DmaOperations->Size < FIELD_OFFSET(DMA_OPERATIONS, CreateCommonBufferFromMdl) +
@@ -449,7 +453,7 @@ static NTSTATUS SofAllocateUnpublishedMdlDma(PDMA_ADAPTER Adapter, ULONG Bytes,
     high.QuadPart = Dma64 ? MAXLONGLONG : MAXULONG;
     /* HDA TP can select non-snooped DMA. Request noncached backing and
      * use one noncached system mapping for all CPU access to these pages.
-     * Contiguous backing also permits operation without DMA remapping. */
+     * Contiguous, noncached backing does not substitute for DMA remapping. */
     Buffer->Pages = MmAllocatePagesForMdlEx(low, high, skip, Buffer->MappedBytes,
         MmNonCached, MM_ALLOCATE_FULLY_REQUIRED | MM_ALLOCATE_REQUIRE_CONTIGUOUS_CHUNKS);
     status = STATUS_INSUFFICIENT_RESOURCES;
@@ -462,8 +466,12 @@ static NTSTATUS SofAllocateUnpublishedMdlDma(PDMA_ADAPTER Adapter, ULONG Bytes,
     Buffer->SystemAddress = MmMapLockedPagesSpecifyCache(Buffer->Pages, KernelMode,
         MmNonCached, NULL, FALSE, NormalPagePriority | MdlMappingNoExecute);
     if (!Buffer->SystemAddress) goto Failed;
+    /* A successful directional mapping requires DMA remapping, per WDK.
+     * Never retry with unrestricted permissions. */
+    config.ConfigType = CommonBufferConfigTypeHardwareAccessPermissions;
+    config.HardwareAccessType = Access;
     status = Adapter->DmaOperations->CreateCommonBufferFromMdl(Adapter, Buffer->Pages,
-        NULL, 0, &Buffer->LogicalAddress);
+        &config, 1, &Buffer->LogicalAddress);
     if (!NT_SUCCESS(status)) goto Failed;
     /* Set ownership before validating the returned address: invalid maps
      * still need to be removed using the exact returned address and size. */
@@ -498,8 +506,12 @@ NTSTATUS SofAllocateOwnedDmaBuffer(PSOF_DEVICE_CONTEXT Ctx, ULONG Size,
     if (!Ctx || !Ctx->DmaEnabler || Ctx->BootDmaStopUnconfirmed ||
         Ctx->AudioDmaFaulted || SofDeviceRemoved(Ctx))
         return STATUS_INVALID_DEVICE_STATE;
+    if (Direction != WdfDmaDirectionWriteToDevice && Direction != WdfDmaDirectionReadFromDevice)
+        return STATUS_INVALID_PARAMETER;
     adapter = WdfDmaEnablerWdmGetDmaAdapter(Ctx->DmaEnabler, Direction);
-    status = SofAllocateUnpublishedMdlDma(adapter, Size, Ctx->HdaDma64Bit, &owned);
+    status = SofAllocateUnpublishedMdlDma(adapter, Size, Ctx->HdaDma64Bit,
+        Direction == WdfDmaDirectionWriteToDevice ? CommonBufferHardwareAccessReadOnly :
+            CommonBufferHardwareAccessWriteOnly, &owned);
     if (!NT_SUCCESS(status)) return status;
     DmaBuf->Mdl = owned.Pages;
     DmaBuf->VirtualAddress = owned.SystemAddress;
@@ -1126,13 +1138,22 @@ static NTSTATUS SofVerifyAdlNIpc4Candidate(PUCHAR Image, ULONG ImageBytes)
 #endif
 
 /* Exercise firmware, ICCMAX and capture pairs simultaneously with the
- * owned-backing backend. The adapter is borrowed from the live WDF enabler;
- * all mappings are removed before that enabler can be deleted. */
-static NTSTATUS SofStageOwnedDmicBuffers(PDMA_ADAPTER Adapter, BOOLEAN Dma64,
+ * independent position buffer. Adapters are borrowed from the live WDF
+ * enabler; all mappings are removed before that enabler can be deleted. */
+static NTSTATUS SofStageOwnedDmicBuffers(PDMA_ADAPTER DeviceReads, PDMA_ADAPTER DeviceWrites, BOOLEAN Dma64,
     const UCHAR *Payload, ULONG PayloadBytes)
 {
-    SOF_MDL_DMA_BUFFER buffers[6] = {0};
-    ULONG sizes[] = {PayloadBytes, PAGE_SIZE, PAGE_SIZE, PAGE_SIZE, 0u, PAGE_SIZE};
+    SOF_MDL_DMA_BUFFER buffers[7] = {0};
+    ULONG sizes[] = {PayloadBytes, PAGE_SIZE, PAGE_SIZE, PAGE_SIZE, 0u, PAGE_SIZE, PAGE_SIZE};
+    PDMA_ADAPTER adapters[] = {DeviceReads, DeviceReads, DeviceWrites, DeviceReads,
+        DeviceWrites, DeviceReads, DeviceWrites};
+    const DMA_COMMON_BUFFER_EXTENDED_CONFIGURATION_ACCESS_TYPE access[] = {
+        CommonBufferHardwareAccessReadOnly, CommonBufferHardwareAccessReadOnly,
+        CommonBufferHardwareAccessWriteOnly, CommonBufferHardwareAccessReadOnly,
+        CommonBufferHardwareAccessWriteOnly, CommonBufferHardwareAccessReadOnly,
+        CommonBufferHardwareAccessWriteOnly};
+    const char *names[] = {"firmware", "firmware-BDL", "ICCMAX-target", "ICCMAX-BDL",
+        "capture-ring", "capture-BDL", "position"};
     ULONG allocated = 0, periodCount = 0, periodMs;
     pj_dma_plan plan;
     NTSTATUS status = STATUS_INVALID_BUFFER_SIZE;
@@ -1142,7 +1163,11 @@ static NTSTATUS SofStageOwnedDmicBuffers(PDMA_ADAPTER Adapter, BOOLEAN Dma64,
         !pj_dmic_voice_ring(3840u, &sizes[4], &periodMs))
         return status;
     for (ULONG i = 0; i < RTL_NUMBER_OF(buffers); ++i) {
-        status = SofAllocateUnpublishedMdlDma(Adapter, sizes[i], Dma64, &buffers[i]);
+        status = SofAllocateUnpublishedMdlDma(adapters[i], sizes[i], Dma64, access[i], &buffers[i]);
+        RtlStringCbPrintfA(msg, sizeof(msg),
+            "[DMA-permissions] %s device-%s-only status=0x%08x; no address published.\n",
+            names[i], access[i] == CommonBufferHardwareAccessReadOnly ? "read" : "write", status);
+        SofLogBreadcrumb(msg);
         if (!NT_SUCCESS(status)) goto Done;
         ++allocated;
     }
@@ -1164,7 +1189,10 @@ Done:
         "[DMA-owned] stage=0x%08x; %u independently owned backing allocations; no address published.\n",
         status, allocated);
     SofLogBreadcrumb(msg);
-    while (allocated) SofReleaseUnpublishedMdlDma(Adapter, &buffers[--allocated]);
+    while (allocated) {
+        --allocated;
+        SofReleaseUnpublishedMdlDma(adapters[allocated], &buffers[allocated]);
+    }
     SofLogBreadcrumb("[DMA-owned] Unpublished mappings removed before backing pages freed.\n");
     return status;
 }
@@ -1334,8 +1362,9 @@ NTSTATUS SofRunDmicDmaPreflight(PSOF_DEVICE_CONTEXT Ctx)
         /* No WDF or MDL address is published, and no DMA engine runs.
          * A capture-capable system needs an actual device-visible mapping,
          * not merely physical memory allocated independently of KMDF. */
-        PDMA_ADAPTER adapter = WdfDmaEnablerWdmGetDmaAdapter(enabler, WdfDmaDirectionReadFromDevice);
-        status = SofStageOwnedDmicBuffers(adapter, Ctx->HdaDma64Bit,
+        PDMA_ADAPTER reads = WdfDmaEnablerWdmGetDmaAdapter(enabler, WdfDmaDirectionWriteToDevice);
+        PDMA_ADAPTER writes = WdfDmaEnablerWdmGetDmaAdapter(enabler, WdfDmaDirectionReadFromDevice);
+        status = SofStageOwnedDmicBuffers(reads, writes, Ctx->HdaDma64Bit,
             (const UCHAR *)raw + info.PayloadOffset, info.PayloadSize);
     }
 Done:

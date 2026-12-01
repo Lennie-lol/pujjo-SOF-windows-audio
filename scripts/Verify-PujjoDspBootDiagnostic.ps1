@@ -71,8 +71,16 @@ if ($RomPreflight) {
         Require ($notice.Contains('D3cold device and bus capability queries only')) 'Missing v17 power evidence notice'
     }
 } elseif ($DmaPreflight) {
-    Require ($versionLines[0].Trim() -eq 'DriverVer=11/27/2026,0.0.9.2') 'Wrong DMA admission package version; expected 0.0.9.2'
-    Require ($notice.Contains('Package version 0.0.9.2;') -and $notice.Contains('unpublished common buffers and MDL-backed mappings only')) 'Missing DMA admission notice'
+    $dmaVersion = switch -Exact ($versionLines[0].Trim()) {
+        'DriverVer=11/27/2026,0.0.9.2' { '0.0.9.2' }
+        'DriverVer=12/01/2026,0.0.25.0' { '0.0.25.0' }
+        default { throw 'Wrong DMA admission package version' }
+    }
+    Require ($notice.Contains("Package version ${dmaVersion};") -and $notice.Contains('unpublished common buffers and MDL-backed mappings only')) 'Missing DMA admission notice'
+    if ($dmaVersion -eq '0.0.25.0') {
+        Require ($notice.Contains('seven directional IOMMU mappings')) 'Missing v25 directional access notice'
+        Require ($infText.Contains('HKR,"DMA Management","RemappingSupported",0x00010001,1')) 'Missing DMA remapping opt-in'
+    }
 } else {
     Require ($versionLines[0].Trim() -eq 'DriverVer=11/26/2026,0.0.8.0') 'Wrong diagnostic package version; expected 0.0.8.0'
     Require ($notice.Contains('Package version 0.0.8.0;')) 'Missing diagnostic package version in notice'

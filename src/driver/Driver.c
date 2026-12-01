@@ -353,7 +353,7 @@ DriverEntry(
     SofLogBreadcrumb("[Safety] Pujjo ROM readiness v0.0.17.0; no DMA, IRQ or firmware execution.\n");
 #endif
 #ifdef PUJJO_DMIC_DMA_PREFLIGHT
-    SofLogBreadcrumb("[Safety] Pujjo firmware/DMA admission v0.0.9.2; recording locked.\n");
+    SofLogBreadcrumb("[Safety] Pujjo DMA permissions v0.0.25.0; no DMA or firmware execution; recording locked.\n");
 #endif
 #ifdef PUJJO_DMIC_DETECTION_TEST
     SofLogBreadcrumb("[Safety] Pujjo microphone detection test v0.0.8.1; recording disabled.\n");

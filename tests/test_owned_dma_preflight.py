@@ -15,6 +15,18 @@ body = loader[start:end] + "\n" + loader[stage:stage_end]
 guard = loader.index("#ifdef PUJJO_DMIC_DMA_PREFLIGHT", loader.index("static NTSTATUS SofVerifyAdlNIpc4Candidate"))
 assert start < end < guard < stage < stage_end
 assert "SofStageOwnedDmicBuffers" in loader[loader.index("NTSTATUS SofRunDmicDmaPreflight"):loader.index("/* Remove only bits raised")]
+# Keep the actual active call sites aligned with the diagnostic's roles.
+import re
+def requires_direction(source, target, direction):
+    assert re.search(r"SofAllocateOwnedDmaBuffer\(Ctx,\s*[^;]*?WdfDmaDirection" +
+                     direction + r",\s*" + re.escape(target) + r"\)", source), target
+for target, direction in (("fwDma", "WriteToDevice"), ("bdlDma", "WriteToDevice"),
+                          ("Dma->Data", "ReadFromDevice"), ("Dma->Bdl", "WriteToDevice"),
+                          ("position", "ReadFromDevice")):
+    requires_direction(loader, target, direction)
+wave = (root / "src/driver/WaveRt.c").read_text()
+requires_direction(wave, "&stream->RingAllocation", "ReadFromDevice")
+requires_direction(wave, "&stream->BdlAllocation", "WriteToDevice")
 for forbidden in ("WRITE_REGISTER", "writel(", "MmMapIoSpace", "WdfDmaTransaction", "SofStartFirmwareBoot", "MmGetPhysicalAddress"):
     assert forbidden not in body, forbidden
 shim = r'''
@@ -31,11 +43,16 @@ typedef void VOID, *PVOID;
 typedef uint32_t ULONG;
 typedef unsigned char UCHAR;
 typedef union { uint64_t QuadPart; struct { uint32_t LowPart, HighPart; }; } PHYSICAL_ADDRESS;
+typedef enum { CommonBufferHardwareAccessReadOnly, CommonBufferHardwareAccessWriteOnly,
+ CommonBufferHardwareAccessReadWrite, CommonBufferHardwareAccessMax } DMA_COMMON_BUFFER_EXTENDED_CONFIGURATION_ACCESS_TYPE;
+typedef struct { int ConfigType; DMA_COMMON_BUFFER_EXTENDED_CONFIGURATION_ACCESS_TYPE HardwareAccessType; } DMA_COMMON_BUFFER_EXTENDED_CONFIGURATION;
+#define CommonBufferConfigTypeHardwareAccessPermissions 2
 typedef struct _MDL {
  struct _MDL *Next;
  ULONG bytes, offset, number;
  void *va;
  int mapped, freed;
+ void *owner;
 } MDL, *PMDL;
 typedef struct _DMA_ADAPTER *PDMA_ADAPTER;
 typedef struct {
@@ -43,7 +60,7 @@ typedef struct {
  void (*FreeCommonBuffer)(PDMA_ADAPTER,ULONG,PHYSICAL_ADDRESS,PVOID,BOOLEAN);
  NTSTATUS (*CreateCommonBufferFromMdl)(PDMA_ADAPTER,PMDL,void*,ULONG,PHYSICAL_ADDRESS*);
 } DMA_OPERATIONS;
-struct _DMA_ADAPTER { DMA_OPERATIONS *DmaOperations; };
+struct _DMA_ADAPTER { DMA_OPERATIONS *DmaOperations; int access; };
 #define PAGE_SIZE 4096u
 #define MAXULONG UINT32_MAX
 #define MAXLONGLONG INT64_MAX
@@ -72,7 +89,8 @@ struct _DMA_ADAPTER { DMA_OPERATIONS *DmaOperations; };
 #define SofLogBreadcrumb(s) ((void)(s))
 static unsigned failAt, fault, attempts, totalPages, totalMapped, released, unmapped;
 static unsigned count, compareFault, test64;
-static MDL *live[6];
+static MDL *live[7];
+static unsigned mappingCalls, stageMode;
 static PMDL MmAllocatePagesForMdlEx(PHYSICAL_ADDRESS lo,PHYSICAL_ADDRESS hi,
  PHYSICAL_ADDRESS skip,ULONG n,int cache,int flags) {
  ++attempts;
@@ -80,7 +98,7 @@ static PMDL MmAllocatePagesForMdlEx(PHYSICAL_ADDRESS lo,PHYSICAL_ADDRESS hi,
  assert(cache==MmNonCached && flags==(MM_ALLOCATE_FULLY_REQUIRED|MM_ALLOCATE_REQUIRE_CONTIGUOUS_CHUNKS));
  assert(n && n%PAGE_SIZE==0);
  if(attempts==failAt && fault==1) return NULL;
- MDL *m=calloc(1,sizeof(*m)); assert(m && count<6);
+ MDL *m=calloc(1,sizeof(*m)); assert(m && count<7);
  m->bytes=n; m->number=attempts;
  if(attempts==failAt && fault==2) m->bytes-=PAGE_SIZE;
  if(attempts==failAt && fault==3) m->offset=1;
@@ -105,14 +123,20 @@ static uint64_t address(unsigned number) {
  return (test64?0x100000000ULL:0)+number*0x100000ULL;
 }
 static NTSTATUS create(PDMA_ADAPTER a,MDL *m,void *configs,ULONG n,PHYSICAL_ADDRESS *out) {
- assert(a && m->va && !configs && !n && !m->mapped);
+ DMA_COMMON_BUFFER_EXTENDED_CONFIGURATION *cfg=configs;
+ ++mappingCalls;
+ assert(a && m->va && cfg && n==1 && !m->mapped);
+ assert(cfg->ConfigType==CommonBufferConfigTypeHardwareAccessPermissions);
+ assert((int)cfg->HardwareAccessType==a->access);
+ if(stageMode) assert(a->access==(m->number==3 || m->number==5 || m->number==7));
+ if(m->number==failAt && fault==11) return STATUS_NOT_SUPPORTED;
  if(m->number==failAt && fault==6) return -77;
- out->QuadPart=address(m->number); m->mapped=1; ++totalMapped; return 0;
+ out->QuadPart=address(m->number); m->mapped=1; m->owner=a; ++totalMapped; return 0;
 }
 static void unmap(PDMA_ADAPTER a,ULONG n,PHYSICAL_ADDRESS logical,void *va,BOOLEAN cache) {
  assert(a && count && cache==FALSE);
  MDL *m=live[count-1];
- assert(m->mapped && n==m->bytes && va==m->va && logical.QuadPart==address(m->number));
+ assert(m->owner==a && m->mapped && n==m->bytes && va==m->va && logical.QuadPart==address(m->number));
  m->mapped=0; ++unmapped;
 }
 static void MmFreePagesFromMdl(MDL *m) {
@@ -136,7 +160,7 @@ body += r"""
 #define _Inout_
 #define STATUS_INVALID_DEVICE_STATE -7
 #define STATUS_DEVICE_BUSY -8
-typedef int WDF_DMA_DIRECTION;
+typedef enum { WdfDmaDirectionWriteToDevice, WdfDmaDirectionReadFromDevice } WDF_DMA_DIRECTION;
 typedef struct {
  PMDL Mdl; PDMA_ADAPTER OwnedAdapter; ULONG OwnedMappedBytes, Size;
  PVOID VirtualAddress, CommonBuffer; PHYSICAL_ADDRESS PhysicalAddress;
@@ -148,51 +172,65 @@ typedef struct {
 } CTX, *PSOF_DEVICE_CONTEXT;
 static int SofDeviceRemoved(CTX *c) {return c->Removed;}
 static PDMA_ADAPTER WdfDmaEnablerWdmGetDmaAdapter(PDMA_ADAPTER a, int direction) {
- assert(direction==0 || direction==1); return a;
+ assert(direction==a->access); return a;
 }
 static void WdfObjectDelete(PVOID p) { (void)p; assert(0); }
 """ + wrapper + release
 cases = r'''
 static void reset(void) {
  assert(!count);
- attempts=totalPages=totalMapped=released=unmapped=failAt=fault=compareFault=0;
+ attempts=totalPages=totalMapped=released=unmapped=failAt=fault=compareFault=mappingCalls=0;
 }
 static void check(void) {
  assert(!count && totalPages==released && totalMapped==unmapped);
 }
 int main(void) {
  DMA_OPERATIONS ops={sizeof(ops),unmap,create};
- struct _DMA_ADAPTER adapter={&ops};
+ struct _DMA_ADAPTER adapter={&ops,CommonBufferHardwareAccessReadOnly};
+ struct _DMA_ADAPTER writeAdapter={&ops,CommonBufferHardwareAccessWriteOnly};
  UCHAR *payload=malloc(700000); assert(payload); memset(payload,0xab,700000);
+ stageMode=1;
  for(test64=0;test64<2;++test64) {
   reset();
-  assert(SofStageOwnedDmicBuffers(&adapter,test64,payload,700000)==0);
-  assert(attempts==6 && totalMapped==6); check();
-  for(unsigned k=1;k<=6;++k) {
+  assert(SofStageOwnedDmicBuffers(&adapter,&writeAdapter,test64,payload,700000)==0);
+  assert(attempts==7 && totalMapped==7 && mappingCalls==7); check();
+  for(unsigned k=1;k<=7;++k) {
    for(unsigned f=1;f<=10;++f) {
     /* One-page span at the address-width boundary is legal. */
-    if((f==9 && (test64||k==2||k==3||k==4||k==6)) ||
-       (f==10 && (k==2||k==3||k==4||k==6) && test64)) continue;
+    if((f==9 && (test64||k==2||k==3||k==4||k==6||k==7)) ||
+       (f==10 && (k==2||k==3||k==4||k==6||k==7) && test64)) continue;
     reset(); failAt=k; fault=f;
-    assert(SofStageOwnedDmicBuffers(&adapter,test64,payload,700000)<0);
+    assert(SofStageOwnedDmicBuffers(&adapter,&writeAdapter,test64,payload,700000)<0);
     assert(attempts==k); check();
    }
   }
-  reset(); compareFault=1;
-  assert(SofStageOwnedDmicBuffers(&adapter,test64,payload,700000)==STATUS_DATA_ERROR); check();
+  for(unsigned k=1;k<=7;++k) {
+   reset(); failAt=k; fault=11;
+   assert(SofStageOwnedDmicBuffers(&adapter,&writeAdapter,test64,payload,700000)==STATUS_NOT_SUPPORTED);
+   assert(attempts==k && mappingCalls==k); check();
+  }
   reset();
-  assert(SofStageOwnedDmicBuffers(NULL,test64,payload,700000)==STATUS_NOT_SUPPORTED); check();
+  SOF_MDL_DMA_BUFFER invalid={0};
+  assert(SofAllocateUnpublishedMdlDma(&adapter,PAGE_SIZE,test64,CommonBufferHardwareAccessReadWrite,&invalid)==STATUS_INVALID_PARAMETER);
+  assert(!attempts && !mappingCalls); check();
+  reset();
+  assert(SofStageOwnedDmicBuffers(&adapter,NULL,test64,payload,700000)==STATUS_NOT_SUPPORTED);
+  assert(attempts==2 && mappingCalls==2); check();
+  reset(); compareFault=1;
+  assert(SofStageOwnedDmicBuffers(&adapter,&writeAdapter,test64,payload,700000)==STATUS_DATA_ERROR); check();
+  reset();
+  assert(SofStageOwnedDmicBuffers(NULL,&writeAdapter,test64,payload,700000)==STATUS_NOT_SUPPORTED); check();
   ops.Size=offsetof(DMA_OPERATIONS,CreateCommonBufferFromMdl);
-  assert(SofStageOwnedDmicBuffers(&adapter,test64,payload,700000)==STATUS_NOT_SUPPORTED); check();
+  assert(SofStageOwnedDmicBuffers(&adapter,&writeAdapter,test64,payload,700000)==STATUS_NOT_SUPPORTED); check();
   ops.Size=sizeof(ops); ops.CreateCommonBufferFromMdl=NULL;
-  assert(SofStageOwnedDmicBuffers(&adapter,test64,payload,700000)==STATUS_NOT_SUPPORTED); check();
+  assert(SofStageOwnedDmicBuffers(&adapter,&writeAdapter,test64,payload,700000)==STATUS_NOT_SUPPORTED); check();
   ops.CreateCommonBufferFromMdl=create;
   ops.FreeCommonBuffer=NULL;
-  assert(SofStageOwnedDmicBuffers(&adapter,test64,payload,700000)==STATUS_NOT_SUPPORTED); check();
+  assert(SofStageOwnedDmicBuffers(&adapter,&writeAdapter,test64,payload,700000)==STATUS_NOT_SUPPORTED); check();
   ops.FreeCommonBuffer=unmap;
   assert(!attempts);
  }
- reset();
+ reset(); stageMode=0;
  CTX c={.DmaEnabler=&adapter,.HdaDma64Bit=1};
  SOF_DMA_BUFFER b={0};
  test64=1;
@@ -213,10 +251,15 @@ int main(void) {
  assert(!b.Mdl && !b.VirtualAddress);
  SofFreeDmaBuffer(&c,&b); check();
  c.BootDmaStopUnconfirmed=c.AudioDmaFaulted=0;
+ assert(SofAllocateOwnedDmaBuffer(&c,4096,(WDF_DMA_DIRECTION)2,&other)==STATUS_INVALID_PARAMETER);
+ c.DmaEnabler=&writeAdapter;
+ assert(SofAllocateOwnedDmaBuffer(&c,4096,WdfDmaDirectionReadFromDevice,&other)==0);
+ assert(other.OwnedAdapter==&writeAdapter);
+ SofFreeDmaBuffer(&c,&other); check();
  c.Removed=1;
  assert(SofAllocateOwnedDmaBuffer(&c,4096,1,&other)==STATUS_INVALID_DEVICE_STATE);
  free(payload);
- puts("PASS: MDL-backed common buffers; both address widths; missing APIs; injected partial allocation, mapping failure, invalid logical spans; reverse unmap-before-page-free");
+ puts("PASS: directional MDL-backed common buffers; no unrestricted retry; both address widths; missing APIs; injected partial allocation, mapping failure, invalid logical spans; reverse unmap-before-page-free");
 }
 '''
 with tempfile.TemporaryDirectory(prefix="pj_mdl_dma_") as d:
