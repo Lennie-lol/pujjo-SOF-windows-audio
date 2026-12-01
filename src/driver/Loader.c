@@ -1536,6 +1536,16 @@ static BOOLEAN SofRomFlushLeaseValid(PSOF_DEVICE_CONTEXT Ctx)
             (LONG)SOF_DMA_JOURNAL_OPEN);
 }
 
+static NTSTATUS SofAllocateRomFlushPosition(PSOF_DEVICE_CONTEXT Ctx)
+{
+    PSOF_DMA_BUFFER position = &Ctx->RomFlushPosition;
+    if (!SofDmaPublicationGateOpen(Ctx) || Ctx->RomFlushPositionAwaitingDrain ||
+        position->VirtualAddress || position->Mdl || position->OwnedAdapter ||
+        position->CommonBuffer || position->Published || position->OwnedMappedBytes)
+        return STATUS_DEVICE_NOT_READY;
+    return SofAllocateOwnedDmaBuffer(Ctx, PAGE_SIZE, WdfDmaDirectionReadFromDevice, position);
+}
+
 static NTSTATUS SofPrepareRomFlushPosition(PSOF_DEVICE_CONTEXT Ctx)
 {
     PSOF_DMA_BUFFER position = &Ctx->RomFlushPosition;
@@ -1543,11 +1553,9 @@ static NTSTATUS SofPrepareRomFlushPosition(PSOF_DEVICE_CONTEXT Ctx)
     ULONG index;
     NTSTATUS status;
     if (!SofDmaPublicationGateOpen(Ctx) || Ctx->RomFlushPositionAwaitingDrain ||
-        position->VirtualAddress || position->Mdl || position->OwnedAdapter ||
-        position->CommonBuffer || position->Published)
+        !position->VirtualAddress || !position->Mdl || !position->OwnedAdapter ||
+        position->CommonBuffer || position->Published || position->Size != PAGE_SIZE)
         return STATUS_DEVICE_NOT_READY;
-    status = SofAllocateOwnedDmaBuffer(Ctx, PAGE_SIZE, WdfDmaDirectionReadFromDevice, position);
-    if (status != STATUS_SUCCESS) return status;
     status = SofAuditColdBootOwnership(Ctx, &stage, &index);
     if (status != STATUS_SUCCESS) return status;
     PUCHAR bar0 = (PUCHAR)Ctx->Bar0VirtualAddress;
@@ -2049,6 +2057,63 @@ typedef struct _SOF_ICCMAX_DMA {
     BOOLEAN Published;
 } SOF_ICCMAX_DMA;
 
+/* Allocate both ICCMAX owners before any controller mutation. A failed
+ * allocation leaves only unpublished records, reclaimed by the caller. */
+static NTSTATUS SofAllocateIccmaxDma(PSOF_DEVICE_CONTEXT Ctx, SOF_ICCMAX_DMA *Dma)
+{
+    ULONG slot;
+    NTSTATUS status;
+    if (Dma->Data || Dma->Bdl || Dma->Published || Dma->RestorePending)
+        return STATUS_DEVICE_BUSY;
+    if (!pj_hda_stream_slot(Ctx->NumCaptureStreams, Ctx->NumPlaybackStreams, 1u, 0u,
+                            Ctx->Bar0Length, &slot))
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    status = SofBindBootDmaPair(Ctx, slot, &Dma->Data, &Dma->Bdl);
+    if (status != STATUS_SUCCESS) return status;
+    if (!Dma->Data || !Dma->Bdl) return STATUS_DEVICE_NOT_READY;
+    status = SofAllocateOwnedDmaBuffer(Ctx, PAGE_SIZE, WdfDmaDirectionReadFromDevice, Dma->Data);
+    if (!NT_SUCCESS(status)) return status;
+    status = SofAllocateOwnedDmaBuffer(Ctx, PAGE_SIZE, WdfDmaDirectionWriteToDevice, Dma->Bdl);
+    if (!NT_SUCCESS(status)) return status;
+    return STATUS_SUCCESS;
+}
+
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+/* All five mappings are known before the first write. Reject aliasing or
+ * invalid mappings here rather than discovering it at terminal drain. */
+static NTSTATUS SofValidateRomStagedMappings(PSOF_DEVICE_CONTEXT Ctx,
+    PSOF_DMA_BUFFER Firmware, PSOF_DMA_BUFFER FirmwareBdl, SOF_ICCMAX_DMA *Iccmax)
+{
+    PSOF_DMA_BUFFER owners[] = {Firmware, FirmwareBdl, Iccmax->Data,
+        Iccmax->Bdl, &Ctx->RomFlushPosition};
+
+    for (ULONG i = 0; i < RTL_NUMBER_OF(owners); ++i) {
+        PSOF_DMA_BUFFER owner = owners[i];
+        if (!owner || owner->Published || !owner->Mdl || !owner->VirtualAddress ||
+            !owner->OwnedAdapter || owner->CommonBuffer || !owner->Size ||
+            owner->OwnedMappedBytes < owner->Size ||
+            (owner->OwnedMappedBytes & (PAGE_SIZE - 1u)) ||
+            !owner->PhysicalAddress.QuadPart ||
+            (owner->PhysicalAddress.LowPart & (PAGE_SIZE - 1u)) ||
+            !pj_hda_dma_span_valid(owner->PhysicalAddress.LowPart,
+                (ULONG)owner->PhysicalAddress.HighPart, owner->OwnedMappedBytes, Ctx->HdaDma64Bit))
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        ULONGLONG start = (ULONGLONG)owner->PhysicalAddress.QuadPart;
+        if (start > ~(ULONGLONG)0 - owner->OwnedMappedBytes)
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        for (ULONG j = 0; j < i; ++j) {
+            PSOF_DMA_BUFFER previous = owners[j];
+            ULONGLONG previousStart = (ULONGLONG)previous->PhysicalAddress.QuadPart;
+            if (owner->Mdl == previous->Mdl || owner->VirtualAddress == previous->VirtualAddress ||
+                (start < previousStart + previous->OwnedMappedBytes &&
+                 previousStart < start + owner->OwnedMappedBytes))
+                return STATUS_DEVICE_CONFIGURATION_ERROR;
+        }
+    }
+    return STATUS_SUCCESS;
+}
+#endif
+
 static NTSTATUS SofStartIccmaxDma(PSOF_DEVICE_CONTEXT Ctx, SOF_ICCMAX_DMA *Dma)
 {
     ULONG slot, ppctl, ctl;
@@ -2083,13 +2148,14 @@ static NTSTATUS SofStartIccmaxDma(PSOF_DEVICE_CONTEXT Ctx, SOF_ICCMAX_DMA *Dma)
     if (dmaStatus == 0xffu) return STATUS_DEVICE_NOT_READY;
     if (dmaStatus & SOF_HDA_SD_STS_DMA_ERRORS) return STATUS_IO_DEVICE_ERROR;
 
-    status = SofBindBootDmaPair(Ctx, slot, &Dma->Data, &Dma->Bdl);
-    if (status != STATUS_SUCCESS) return status;
-    if (!Dma->Data || !Dma->Bdl) return STATUS_DEVICE_NOT_READY;
-    status = SofAllocateOwnedDmaBuffer(Ctx, PAGE_SIZE, WdfDmaDirectionReadFromDevice, Dma->Data);
-    if (!NT_SUCCESS(status)) return status;
-    status = SofAllocateOwnedDmaBuffer(Ctx, PAGE_SIZE, WdfDmaDirectionWriteToDevice, Dma->Bdl);
-    if (!NT_SUCCESS(status)) return status;
+    if (Dma->Data != &Ctx->RetainedDma[slot].Data ||
+        Dma->Bdl != &Ctx->RetainedDma[slot].Bdl ||
+        !Dma->Data->VirtualAddress || !Dma->Bdl->VirtualAddress ||
+        !Dma->Data->Mdl || !Dma->Bdl->Mdl ||
+        !Dma->Data->OwnedAdapter || !Dma->Bdl->OwnedAdapter ||
+        Dma->Data->Published || Dma->Bdl->Published ||
+        Dma->Data->Size != PAGE_SIZE || Dma->Bdl->Size != PAGE_SIZE)
+        return STATUS_DEVICE_NOT_READY;
     if ((Dma->Bdl->PhysicalAddress.LowPart & 127u) ||
         !pj_dma_plan_pair(Dma->Data->PhysicalAddress.LowPart,
                           (ULONG)Dma->Data->PhysicalAddress.HighPart,
@@ -2363,6 +2429,7 @@ SofStartFirmwareBoot(
     BOOLEAN dmaConfigured = FALSE;
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
     BOOLEAN sawImageValidated = FALSE;
+    BOOLEAN positionStaged = FALSE;
 #endif
     ULONG ipcHdr;
     ULONG statusReg = 0;
@@ -2528,6 +2595,32 @@ SofStartFirmwareBoot(
 
     /* Free raw file copy */
     SofFreeFirmwareBuffer(rawFw);
+
+    /* Finish all potentially failing allocations before any mutable MMIO.
+     * The firmware and ICCMAX pairs already live in their original slots;
+     * the ROM position owner is independent. No DMA address is published. */
+    status = SofAllocateIccmaxDma(Ctx, &iccmax);
+    if (status != STATUS_SUCCESS) goto stage_failed;
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    status = SofAllocateRomFlushPosition(Ctx);
+    if (status != STATUS_SUCCESS) goto stage_failed;
+    positionStaged = TRUE;
+    status = SofValidateRomStagedMappings(Ctx, fwDma, bdlDma, &iccmax);
+    if (status != STATUS_SUCCESS) {
+        /* An alias or malformed owner may not be independently releasable.
+         * Do not double-unmap/free ambiguous bookkeeping. No MMIO has
+         * been written; retain the records and leave the journal dirty. */
+        Ctx->BootDmaStopUnconfirmed = TRUE;
+        Ctx->AudioDmaFaulted = TRUE;
+        SofInvalidateDmaPublicationGate(Ctx);
+        SofLogBreadcrumb("[ROM] Invalid staged owner set; no publication; records retained.\n");
+        return status;
+    }
+#endif
+    if (!SofDmaPublicationGateOpen(Ctx)) {
+        status = STATUS_DEVICE_NOT_READY;
+        goto stage_failed;
+    }
 
     /* ROM ACK is polled by this loader, never by the normal IPC DPC.
      * Disable channel interrupts only after the firmware image is accepted. */
@@ -3084,6 +3177,19 @@ stop_dma:
             (status == STATUS_SUCCESS ? STATUS_DEVICE_PROTOCOL_ERROR : STATUS_DEVICE_NOT_READY);
         goto boot_failed;
     }
+stage_failed:
+    /* Allocation failed before SofAcquireBootProcessing: no mutable MMIO
+     * has occurred. StopIccmax only frees its unpublished pair here. */
+    (VOID)SofStopIccmaxDma(Ctx, &iccmax);
+    SofFreeDmaBuffer(Ctx, bdlDma);
+    SofFreeDmaBuffer(Ctx, fwDma);
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    if (positionStaged)
+        SofFreeDmaBuffer(Ctx, &Ctx->RomFlushPosition);
+#endif
+    SofCloseDmaPublicationGate(Ctx);
+    return status;
+
 boot_failed:
     if (dmaConfigured) goto stop_dma;
     /* A ROM pair may remain published even after the descriptor is detached. */
@@ -3092,7 +3198,7 @@ boot_failed:
         SofFreeDmaBuffer(Ctx, fwDma);
     }
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
-    if (!Ctx->RomFlushPositionAwaitingDrain)
+    if (positionStaged && !Ctx->RomFlushPositionAwaitingDrain)
         SofFreeDmaBuffer(Ctx, &Ctx->RomFlushPosition);
 #endif
 dma_unconfirmed:

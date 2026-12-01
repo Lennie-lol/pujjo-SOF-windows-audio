@@ -11,6 +11,12 @@ loader = (driver / "Loader.c").read_text()
 boot = loader.split("NTSTATUS\nSofStartFirmwareBoot(",1)[1]
 assert boot.index("SofBindBootDmaPair(Ctx, streamIndex") < boot.index("SofAllocateOwnedDmaBuffer(Ctx, fwInfo.PayloadSize")
 assert "SofRetainDmaPair(" not in boot
+assert boot.index("SofAllocateIccmaxDma(Ctx, &iccmax)") < boot.index("SofAllocateRomFlushPosition(Ctx)") < boot.index("SofValidateRomStagedMappings(Ctx") < boot.index("SofAcquireBootProcessing(Ctx)")
+assert "SofAllocateOwnedDmaBuffer" not in loader.split("static NTSTATUS SofStartIccmaxDma(",1)[1].split("static NTSTATUS SofStopIccmaxDma(",1)[0]
+assert "SofAllocateOwnedDmaBuffer" not in loader.split("static NTSTATUS SofPrepareRomFlushPosition(",1)[1].split("\n}",1)[0]
+failure=boot.split("stage_failed:",1)[1].split("boot_failed:",1)[0]
+assert "SofStopIccmaxDma" in failure and "SofCloseDmaPublicationGate" in failure
+assert "if (positionStaged)" in failure
 functions = loader[loader.index("static NTSTATUS SofLoaderDmaAddressesMatch("):
                    loader.index("static NTSTATUS SofQueryBootedFirmwareVersion(")]
 setup_start = loader.index("NTSTATUS\nSofConfigureCodeLoaderDma(")
@@ -102,12 +108,12 @@ typedef struct {
     void *VirtualAddress, *CommonBuffer, *Mdl, *OwnedAdapter;
     union { struct { ULONG LowPart, HighPart; }; unsigned long long QuadPart; } PhysicalAddress;
     BOOLEAN Published;
-    ULONG Size;
+    ULONG Size, OwnedMappedBytes;
 } SOF_DMA_BUFFER, *PSOF_DMA_BUFFER;
 typedef struct { PUCHAR Bar0VirtualAddress; ULONG Bar0Length, NumCaptureStreams,
     NumPlaybackStreams, PpCapOffset, SpbCapOffset, BootPpBitsAdded, BootIntBitsAdded, BootSpibBitsAdded;
     BOOLEAN Removed, DspNeedsPowerDown, BootDmaStopUnconfirmed, IrqMaskNeeded, AudioDmaFaulted;
-    BOOLEAN HardwarePrepared, IrqArmed;
+    BOOLEAN HardwarePrepared, IrqArmed, HdaDma64Bit;
     BOOLEAN RomFlushPositionAwaitingDrain, RomFlushPositionProgrammed, RomFlushAttempted, RomFlushCompleted;
     SOF_DMA_BUFFER RomFlushPosition;
     volatile int32_t DmaPublicationState, RomDmaAwaitingDrain;
@@ -120,7 +126,7 @@ static int pj_ipc4_mmio_span_valid(ULONG length, ULONG offset, ULONG bytes) {
     return offset<=length && bytes<=length-offset;
 }
 static UCHAR bar[8192];
-static SOF_INTEL_DSP_BDL storage[2][PAGE_SIZE/sizeof(SOF_INTEL_DSP_BDL)];
+static SOF_INTEL_DSP_BDL storage[5][PAGE_SIZE/sizeof(SOF_INTEL_DSP_BDL)];
 static unsigned allocs, frees, starts, ctl_reads, poison_ctl_read, fail_allocation;
 static ULONG replacement_bdl;
 static int foreign_after_reset;
@@ -188,9 +194,11 @@ static void KeStallExecutionProcessor(unsigned us) { assert(us == 10); }
 #define WdfDmaDirectionReadFromDevice 1
 #define WdfDmaDirectionWriteToDevice 2
 static NTSTATUS SofAllocateOwnedDmaBuffer(CTX *c, ULONG n, int direction, SOF_DMA_BUFFER *b) {
-    assert(c && b && allocs<2 && n==PAGE_SIZE && direction==(allocs ? 2 : 1));
+    assert(c && b && allocs<5 && n==PAGE_SIZE &&
+           (direction==WdfDmaDirectionReadFromDevice || direction==WdfDmaDirectionWriteToDevice));
     if (fail_allocation == allocs+1) return STATUS_DEVICE_NOT_READY;
-    b->CommonBuffer=b->VirtualAddress=storage[allocs++]; b->PhysicalAddress.LowPart=allocs*PAGE_SIZE;
+    b->Mdl=b->VirtualAddress=storage[allocs++]; b->OwnedAdapter=c;
+    b->Size=b->OwnedMappedBytes=n; b->PhysicalAddress.LowPart=allocs*PAGE_SIZE;
     if (b==&c->RomFlushPosition) b->PhysicalAddress.HighPart=1;
     return 0;
 }
@@ -203,9 +211,62 @@ static void SofFreeDmaBuffer(CTX *c, SOF_DMA_BUFFER *b) {
 }
 """
 cases = r"""
+/* The old end-to-end cases still test both phases, now explicitly staged. */
+static NTSTATUS StageAndStartIccmax(CTX *c, SOF_ICCMAX_DMA *d)
+{
+    UCHAR before[sizeof(bar)];
+    memcpy(before,bar,sizeof(bar));
+    NTSTATUS status=SofAllocateIccmaxDma(c,d);
+    assert(!memcmp(before,bar,sizeof(bar))); /* allocation never mutates MMIO */
+    assert(!d->Published && !SofDmaPublishedSlots(c));
+    return status==STATUS_SUCCESS ? SofStartIccmaxDma(c,d) : status;
+}
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
 static void TestHdaFlush(void) {
     CTX c={0};
+    /* Last allocation failure must leave DPBASE untouched and permit
+       reclaim of the already-staged ICCMAX pair without MMIO. */
+    memset(bar,0,sizeof(bar));
+    c.HardwarePrepared=TRUE; c.Bar0VirtualAddress=bar;
+    c.Bar0Length=sizeof(bar); c.NumCaptureStreams=7; c.NumPlaybackStreams=9;
+    assert(SofOpenDmaPublicationGate(&c));
+    SOF_ICCMAX_DMA early={0};
+    allocs=frees=starts=0; fail_allocation=3;
+    assert(SofAllocateIccmaxDma(&c,&early)==STATUS_SUCCESS);
+    assert(SofAllocateRomFlushPosition(&c)==STATUS_DEVICE_NOT_READY);
+    assert(!c.RomFlushPosition.VirtualAddress && !early.Published && !starts);
+    assert(SofStopIccmaxDma(&c,&early)==STATUS_SUCCESS && frees==2);
+    assert(!readl(bar+SOF_HDA_DPLBASE) && !readl(bar+SOF_HDA_DPUBASE));
+    fail_allocation=0;
+    /* All five distinct original MDL owners, with no writes, and aliases
+       or invalid address spans rejected while all mappings are unpublished. */
+    allocs=frees=0;
+    assert(SofAllocateIccmaxDma(&c,&early)==STATUS_SUCCESS);
+    assert(SofAllocateRomFlushPosition(&c)==STATUS_SUCCESS);
+    c.HdaDma64Bit=TRUE;
+    SOF_DMA_BUFFER fw={0}, bdl={0};
+    assert(SofAllocateOwnedDmaBuffer(&c,PAGE_SIZE,2,&fw)==0);
+    assert(SofAllocateOwnedDmaBuffer(&c,PAGE_SIZE,2,&bdl)==0);
+    assert(SofValidateRomStagedMappings(&c,&fw,&bdl,&early)==STATUS_SUCCESS);
+    ULONGLONG original=bdl.PhysicalAddress.QuadPart;
+    bdl.PhysicalAddress.QuadPart=fw.PhysicalAddress.QuadPart;
+    assert(SofValidateRomStagedMappings(&c,&fw,&bdl,&early)==STATUS_DEVICE_CONFIGURATION_ERROR);
+    bdl.PhysicalAddress.QuadPart=original;
+    void *mdl=bdl.Mdl; bdl.Mdl=fw.Mdl;
+    assert(SofValidateRomStagedMappings(&c,&fw,&bdl,&early)==STATUS_DEVICE_CONFIGURATION_ERROR);
+    bdl.Mdl=mdl;
+    bdl.OwnedMappedBytes=17;
+    assert(SofValidateRomStagedMappings(&c,&fw,&bdl,&early)==STATUS_DEVICE_CONFIGURATION_ERROR);
+    bdl.OwnedMappedBytes=PAGE_SIZE;
+    assert(SofValidateRomStagedMappings(&c,&fw,&bdl,&early)==STATUS_SUCCESS);
+    assert(SofStopIccmaxDma(&c,&early)==0);
+    SofFreeDmaBuffer(&c,&fw); SofFreeDmaBuffer(&c,&bdl);
+    SofFreeDmaBuffer(&c,&c.RomFlushPosition);
+    assert(allocs==5 && frees==5 && !starts);
+    c.RomFlushPosition.Mdl=storage[4]; /* occupied record is not ours */
+    assert(SofAllocateRomFlushPosition(&c)==STATUS_DEVICE_NOT_READY);
+    assert(c.RomFlushPosition.Mdl==storage[4] && allocs==5 && frees==5);
+
     for (unsigned mode=0; mode<13; ++mode) {
         memset(&c,0,sizeof(c)); memset(bar,0,sizeof(bar));
         c.HardwarePrepared=TRUE; c.Bar0VirtualAddress=bar;
@@ -216,6 +277,9 @@ static void TestHdaFlush(void) {
         flush_requests=allocs=frees=ctl_reads=poison_ctl_read=fail_allocation=0;
         flush_mode=mode; flush_context=&c; mock_time=0; drop=NULL;
         assert(SofOpenDmaPublicationGate(&c));
+        assert(SofAllocateRomFlushPosition(&c)==STATUS_SUCCESS);
+        assert(!c.RomFlushPosition.Published && !c.RomFlushPositionAwaitingDrain);
+        assert(!readl(bar+SOF_HDA_DPLBASE) && !readl(bar+SOF_HDA_DPUBASE));
         if (mode==7) { bar[SOF_HDA_GSTS]=2; }
         if (mode==8) { drop=bar+SOF_HDA_DPLBASE; }
         if (mode==7 || mode==8) {
@@ -291,7 +355,7 @@ int main(void) {
         CTX session=c;
         SOF_ICCMAX_DMA d={0};
         memset(bar,0,sizeof(bar)); allocs=frees=starts=0; drop=NULL; fail_allocation=2;
-        assert(SofStartIccmaxDma(&session,&d)==STATUS_DEVICE_NOT_READY);
+        assert(StageAndStartIccmax(&session,&d)==STATUS_DEVICE_NOT_READY);
         assert(allocs==1 && !starts && !session.RomDmaAwaitingDrain);
         assert(d.Data == &session.RetainedDma[0].Data && d.Data->VirtualAddress);
         assert(SofStopIccmaxDma(&session,&d)==0 && frees==1 && !d.Data && !d.Bdl);
@@ -302,7 +366,7 @@ int main(void) {
         CTX session=c;
         SOF_ICCMAX_DMA d={0};
         memset(bar,0,sizeof(bar)); allocs=frees=starts=0; drop=NULL;
-        assert(SofStartIccmaxDma(&session,&d)==0);
+        assert(StageAndStartIccmax(&session,&d)==0);
         assert(session.RomDmaAwaitingDrain==1);
         assert(d.Data == &session.RetainedDma[0].Data &&
                d.Bdl == &session.RetainedDma[0].Bdl);
@@ -457,7 +521,7 @@ int main(void) {
     /* Reset the mock registers before exercising the independent SD0 path. */
     memcpy(bar,before,sizeof(bar));
     SOF_ICCMAX_DMA tpDma={0};
-    assert(SofStartIccmaxDma(&physical,&tpDma)==STATUS_SUCCESS);
+    assert(StageAndStartIccmax(&physical,&tpDma)==STATUS_SUCCESS);
     assert(allocs==2 && tpDma.Published && SofDmaPublishedSlots(&physical)==1);
     assert(readl(bar+0x80)==(SOF_HDA_SD_CTL_TRAFFIC_PRIORITY|SOF_HDA_SD_CTL_DMA_START));
     assert(SofStopIccmaxDma(&physical,&tpDma)==STATUS_SUCCESS);
@@ -544,7 +608,7 @@ int main(void) {
         bar[0x1048]=0x43; writel(0x40000000u,bar+0x204);
         int offset=cases[i].offset;
         if (cases[i].start_status) drop=bar+offset;
-        assert(SofStartIccmaxDma(&c,&d)==cases[i].start_status);
+        assert(StageAndStartIccmax(&c,&d)==cases[i].start_status);
         assert(starts==(unsigned)!cases[i].start_status);
         drop=offset<0 ? NULL : bar+offset;
         if (offset==0x83) bar[offset]=0x10;
@@ -566,7 +630,7 @@ int main(void) {
     {
         SOF_ICCMAX_DMA d={0};
         memset(bar,0,sizeof(bar)); drop=NULL; allocs=frees=starts=0;
-        assert(SofStartIccmaxDma(&c,&d)==0);
+        assert(StageAndStartIccmax(&c,&d)==0);
         ctl_reads=0; poison_ctl_read=5;
         assert(SofStopIccmaxDma(&c,&d)==STATUS_DEVICE_NOT_READY);
         assert(d.Published && frees==0);
@@ -578,7 +642,7 @@ int main(void) {
     {
         SOF_ICCMAX_DMA d={0};
         memset(bar,0,sizeof(bar)); drop=NULL; allocs=frees=starts=0;
-        assert(SofStartIccmaxDma(&c,&d)==0);
+        assert(StageAndStartIccmax(&c,&d)==0);
         replacement_bdl=0xa000;
         assert(SofStopIccmaxDma(&c,&d)==STATUS_DEVICE_NOT_READY);
         assert(d.Published && !frees && readl(bar+0x98)==replacement_bdl);
@@ -594,7 +658,7 @@ int main(void) {
     {
         SOF_ICCMAX_DMA d={0};
         memset(bar,0,sizeof(bar)); drop=NULL; allocs=frees=starts=0;
-        assert(SofStartIccmaxDma(&c,&d)==0);
+        assert(StageAndStartIccmax(&c,&d)==0);
         bar[0x83]=0xff;
         assert(SofStopIccmaxDma(&c,&d)==STATUS_DEVICE_NOT_READY);
         assert(d.Published && frees==0);
@@ -605,7 +669,7 @@ int main(void) {
     {
         SOF_ICCMAX_DMA d={0};
         memset(bar,0,sizeof(bar)); drop=NULL; allocs=frees=starts=0;
-        assert(SofStartIccmaxDma(&c,&d)==0);
+        assert(StageAndStartIccmax(&c,&d)==0);
         writel(0xa000,bar+0x98);
         assert(SofStopIccmaxDma(&c,&d)==STATUS_DEVICE_NOT_READY);
         assert(d.Published && d.Data->Published && d.Bdl->Published && !frees);
@@ -620,18 +684,19 @@ int main(void) {
     }
     for (unsigned i=0;i<2;++i) {
         SOF_ICCMAX_DMA d={0};
-        memset(bar,0,sizeof(bar)); allocs=starts=0; bar[0x83]=i ? 0xff : 0x10;
-        assert(SofStartIccmaxDma(&c,&d)==(i ? STATUS_DEVICE_NOT_READY : STATUS_IO_DEVICE_ERROR));
-        assert(!allocs && !starts);
+        memset(bar,0,sizeof(bar)); allocs=frees=starts=0; bar[0x83]=i ? 0xff : 0x10;
+        assert(StageAndStartIccmax(&c,&d)==(i ? STATUS_DEVICE_NOT_READY : STATUS_IO_DEVICE_ERROR));
+        assert(allocs==2 && !starts && !d.Published);
+        assert(SofStopIccmaxDma(&c,&d)==0 && frees==2);
     }
     {
         SOF_ICCMAX_DMA d={0};
         memset(bar,0,sizeof(bar)); drop=NULL; allocs=frees=starts=0;
-        assert(SofStartIccmaxDma(&c,&d)==0);
+        assert(StageAndStartIccmax(&c,&d)==0);
         drop=bar+0x80;
         assert(SofStopIccmaxDma(&c,&d)==STATUS_IO_TIMEOUT && !frees);
         assert(d.Data == &c.RetainedDma[0].Data && d.Bdl == &c.RetainedDma[0].Bdl);
-        assert(d.Data->CommonBuffer && d.Bdl->CommonBuffer);
+        assert(d.Data->Mdl && d.Bdl->Mdl);
         SofRetryRetainedDma(&c); assert(!frees);
         drop=NULL; c.Removed=1;
         unsigned previous=ctl_reads;
@@ -640,7 +705,7 @@ int main(void) {
         writel(0xa000,bar+0x98);
         SofRetryRetainedDma(&c); assert(!frees && readl(bar+0x98)==0xa000 && bar[0x80]==2);
         writel(8192,bar+0x98);
-        SofRetryRetainedDma(&c); assert(frees==2 && !c.RetainedDma[0].Bdl.CommonBuffer);
+        SofRetryRetainedDma(&c); assert(frees==2 && !c.RetainedDma[0].Bdl.Mdl);
         SofRetryRetainedDma(&c); assert(frees==2);
     }
     return 0;
