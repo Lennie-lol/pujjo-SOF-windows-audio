@@ -126,7 +126,8 @@ typedef struct _SOF_DMA_BUFFER {
 
 #ifdef _KERNEL_MODE
     /* MDL-owned backing is independent of KMDF object deletion. The HAL
-     * mapping is valid only while the borrowed DMA adapter is valid. */
+     * mapping requires an independently valid adapter. The ROM candidate
+     * owns its adapter; other guarded paths still use the enabler. */
     PMDL                Mdl;
     PDMA_ADAPTER        OwnedAdapter;
     ULONG               OwnedMappedBytes;
@@ -151,6 +152,10 @@ ULONG SofDmaPublishedSlots(PSOF_DEVICE_CONTEXT Ctx);
 BOOLEAN SofClaimDmaPublication(PSOF_DEVICE_CONTEXT Ctx, ULONG Slot);
 BOOLEAN SofDmaDetachLeaseOwned(PSOF_DEVICE_CONTEXT Ctx, ULONG Slot);
 BOOLEAN SofConfirmDmaDetached(PSOF_DEVICE_CONTEXT Ctx, ULONG Slot);
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+NTSTATUS SofPrepareRomDmaAdapter(PSOF_DEVICE_CONTEXT Ctx);
+NTSTATUS SofReleaseRomDmaAdapter(PSOF_DEVICE_CONTEXT Ctx);
+#endif
 NTSTATUS SofAllocateOwnedDmaBuffer(PSOF_DEVICE_CONTEXT Ctx, ULONG Size,
     WDF_DMA_DIRECTION Direction, PSOF_DMA_BUFFER DmaBuf);
 VOID SofRetainDmaPair(PSOF_DEVICE_CONTEXT Ctx, ULONG Slot, PSOF_DMA_BUFFER Data, PSOF_DMA_BUFFER Bdl);

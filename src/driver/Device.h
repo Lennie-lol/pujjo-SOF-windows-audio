@@ -176,6 +176,10 @@ typedef struct _SOF_DEVICE_CONTEXT {
     pj_firmware_profile CopierProfile;
     pj_firmware_profile GainProfile;
     WDFDMAENABLER       DmaEnabler;
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    PDMA_ADAPTER        RomOwnedDmaAdapter; /* One explicit IoGetDmaAdapter reference. */
+    ULONG               RomOwnedDmaCount; /* Live MDL maps; serialized ROM lifecycle. */
+#endif
 
     /* PCI Identity */
     /** @brief PCI Vendor ID (0x8086 for Intel, 0x1022 for AMD). */

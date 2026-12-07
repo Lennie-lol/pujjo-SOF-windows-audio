@@ -116,6 +116,7 @@ typedef struct { PUCHAR Bar0VirtualAddress; ULONG Bar0Length, NumCaptureStreams,
     BOOLEAN HardwarePrepared, IrqArmed, HdaDma64Bit;
     BOOLEAN RomFlushPositionAwaitingDrain, RomFlushPositionProgrammed, RomFlushAttempted, RomFlushCompleted;
     SOF_DMA_BUFFER RomFlushPosition;
+    void *RomOwnedDmaAdapter; ULONG RomOwnedDmaCount;
     volatile int32_t DmaPublicationState, RomDmaAwaitingDrain;
     struct { SOF_DMA_BUFFER Data,Bdl; } RetainedDma[30];
     PUCHAR Bar4VirtualAddress; ULONG Bar4Length;
@@ -247,7 +248,13 @@ static void TestHdaFlush(void) {
     SOF_DMA_BUFFER fw={0}, bdl={0};
     assert(SofAllocateOwnedDmaBuffer(&c,PAGE_SIZE,2,&fw)==0);
     assert(SofAllocateOwnedDmaBuffer(&c,PAGE_SIZE,2,&bdl)==0);
+    c.RomOwnedDmaAdapter=&c; c.RomOwnedDmaCount=5;
     assert(SofValidateRomStagedMappings(&c,&fw,&bdl,&early)==STATUS_SUCCESS);
+    c.RomOwnedDmaCount=4;
+    assert(SofValidateRomStagedMappings(&c,&fw,&bdl,&early)==STATUS_DEVICE_CONFIGURATION_ERROR);
+    c.RomOwnedDmaCount=5; bdl.OwnedAdapter=&early;
+    assert(SofValidateRomStagedMappings(&c,&fw,&bdl,&early)==STATUS_DEVICE_CONFIGURATION_ERROR);
+    bdl.OwnedAdapter=&c;
     ULONGLONG original=bdl.PhysicalAddress.QuadPart;
     bdl.PhysicalAddress.QuadPart=fw.PhysicalAddress.QuadPart;
     assert(SofValidateRomStagedMappings(&c,&fw,&bdl,&early)==STATUS_DEVICE_CONFIGURATION_ERROR);

@@ -19,7 +19,7 @@ gate = loader.split("static BOOLEAN SofPlatformDmaQualified(",1)[1].split("\n}",
 assert "return FALSE;" in gate
 boot = loader.split("NTSTATUS\nSofStartFirmwareBoot(",1)[1]
 assert boot.index("SofPlatformDmaQualified(Ctx)") < boot.index("SofBeginDmaJournal(Ctx)") < boot.index("SofAllocateOwnedDmaBuffer(") < boot.index("SofAcquireBootProcessing(Ctx)")
-candidate = device_source.split("#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE",1)[1].split("#else",1)[0]
+candidate = "/* Future one-shot test" + device_source.split("#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE\n    /* Future one-shot test",1)[1].split("#else",1)[0]
 assert candidate.index("SofCloseDmaPublicationGate") < candidate.index("SofIpcDisableInterrupts") < candidate.index("SofIpcQuiesce") < candidate.index("SofPowerDownDsp") < candidate.index("SofRestoreBootController") < candidate.index("return STATUS_SUCCESS")
 assert candidate.index("SofIpcDisableInterrupts") < candidate.index("ctx->FwState != SOF_FW_BOOT_COMPLETE") < candidate.index("SofIpcQuiesce")
 assert candidate.index("SofDmaPublishedSlots(ctx)") < candidate.index("SofPowerDownDsp")

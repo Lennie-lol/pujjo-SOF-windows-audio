@@ -63,7 +63,8 @@ typedef struct {
     ULONG BootIntBitsAdded, BootPpBitsAdded, BootSpibBitsAdded;
     ULONG NumCaptureStreams;
     BOOLEAN HdaDma64Bit, removed, valid, open;
-    ULONG active;
+    ULONG active, RomOwnedDmaCount;
+    PDMA_ADAPTER RomOwnedDmaAdapter;
     PAIR RetainedDma[30];
     SOF_DMA_BUFFER RomFlushPosition;
 } SOF_DEVICE_CONTEXT, *PSOF_DEVICE_CONTEXT;
@@ -83,12 +84,12 @@ static void free_common(void) {}
 static DMA_OPERATIONS ops={sizeof(DMA_OPERATIONS),free_common};
 static DMA_ADAPTER adapter={&ops};
 static void SofFreeDmaBuffer(PSOF_DEVICE_CONTEXT c, PSOF_DMA_BUFFER b) {
-    (void)c;
-    assert(held && !b->Published && b->Mdl && b->OwnedAdapter);
+    assert(c->RomOwnedDmaCount && held && !b->Published && b->Mdl && b->OwnedAdapter);
     if (fail_free==freed+1) return;
     ++unmapped; /* The production primitive unmaps before freeing backing. */
     assert(unmapped==freed+1);
     ++freed;
+    --c->RomOwnedDmaCount;
     memset(b,0,sizeof(*b));
 }
 static void init_owner(PSOF_DMA_BUFFER b,unsigned i) {
@@ -106,6 +107,8 @@ static void reset(PSOF_DEVICE_CONTEXT c) {
     ops.Size=sizeof(ops);
     ops.FreeCommonBuffer=free_common;
     c->valid=TRUE;
+    c->RomOwnedDmaAdapter=&adapter;
+    c->RomOwnedDmaCount=5;
     c->RomFlushCompleted=TRUE;
     c->RomFlushPositionAwaitingDrain=TRUE;
     c->RomDmaAwaitingDrain=1u|(1u<<7);
@@ -189,6 +192,12 @@ int main(void) {
     reset(&c); ops.FreeCommonBuffer=NULL;
     assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_CONFIGURATION_ERROR);
     unchanged(&c); assert(calls==1 && releases==1);
+    reset(&c); c.RomOwnedDmaCount=6;
+    assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_CONFIGURATION_ERROR);
+    unchanged(&c); assert(!calls);
+    reset(&c); c.RetainedDma[7].Data.OwnedAdapter=(PDMA_ADAPTER)(uintptr_t)1;
+    assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_CONFIGURATION_ERROR);
+    unchanged(&c); assert(calls==1 && releases==1);
     reset(&c); c.RetainedDma[7].Data.Mdl=NULL;
     assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_CONFIGURATION_ERROR);
     unchanged(&c); assert(!calls);
@@ -229,9 +238,9 @@ int main(void) {
     assert(freed==3 && calls==1 && releases==1 && c.RomDmaAwaitingDrain==(1u<<7));
     assert(c.RetainedDma[7].Data.Published && c.RomFlushPositionAwaitingDrain);
     assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_NOT_READY && calls==1);
-    reset(&c); memset(&c.RetainedDma[7],0,sizeof(PAIR)); c.RomDmaAwaitingDrain=1;
+    reset(&c); memset(&c.RetainedDma[7],0,sizeof(PAIR)); c.RomDmaAwaitingDrain=1; c.RomOwnedDmaCount=3;
     assert(SofRomDrainAndRelease(&c)==STATUS_SUCCESS && freed==3 && releases==1);
-    reset(&c); memset(c.RetainedDma,0,sizeof(c.RetainedDma)); c.RomDmaAwaitingDrain=0;
+    reset(&c); memset(c.RetainedDma,0,sizeof(c.RetainedDma)); c.RomDmaAwaitingDrain=0; c.RomOwnedDmaCount=1;
     assert(SofRomDrainAndRelease(&c)==STATUS_SUCCESS && freed==1 && releases==1);
     reset(&c); c.RomDmaAwaitingDrain=0; c.RomFlushPositionAwaitingDrain=FALSE;
     assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_CONFIGURATION_ERROR && !calls);

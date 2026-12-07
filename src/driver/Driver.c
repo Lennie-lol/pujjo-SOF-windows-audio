@@ -659,6 +659,7 @@ SofEvtDeviceAdd(
     SofLogBreadcrumb("[Safety] DMA lifetime unqualified; read-only resource probe only.\n");
     return STATUS_SUCCESS;
 #else
+#ifndef PUJJO_DMIC_ROM_BOOT_CANDIDATE
     /* Create KMDF DMA Enabler for IOMMU / VT-d Common Buffer mapping & Bus Mastering */
     {
         WDF_DMA_ENABLER_CONFIG dmaConfig;
@@ -677,6 +678,8 @@ SofEvtDeviceAdd(
                        "[SOF] WdfDmaEnabler created successfully for IOMMU mapping.\n");
         }
     }
+
+#endif /* ROM candidate takes its own WDM adapter in PrepareHardware. */
 
     /* Initialize HDA Verb SpinLock */
     KeInitializeSpinLock(&deviceContext->HdaVerbLock);

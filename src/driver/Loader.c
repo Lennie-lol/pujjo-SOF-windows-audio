@@ -490,6 +490,86 @@ Failed:
     return status;
 }
 
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+/* One explicit WDM adapter per prepared ROM device generation. Acquire
+ * during PrepareHardware (PASSIVE_LEVEL), not by borrowing an enabler's
+ * pointer. KMDF serializes the start/stop and D0 callbacks; surprise
+ * removal closes admission but never releases the adapter itself.
+ * This ownership is NOT a guarantee that HAL keeps IOVAs valid after
+ * device loss. Both physical admission gates remain mandatory. */
+NTSTATUS SofPrepareRomDmaAdapter(PSOF_DEVICE_CONTEXT Ctx)
+{
+    DEVICE_DESCRIPTION description = {0};
+    ULONG mapRegisters = 0;
+    PDMA_ADAPTER adapter;
+    PDEVICE_OBJECT pdo;
+
+    if (!Ctx || KeGetCurrentIrql() != PASSIVE_LEVEL || !Ctx->WdfDevice ||
+        Ctx->RomOwnedDmaAdapter || Ctx->RomOwnedDmaCount ||
+        SofDeviceRemoved(Ctx))
+        return STATUS_INVALID_DEVICE_STATE;
+    pdo = WdfDeviceWdmGetPhysicalDevice(Ctx->WdfDevice);
+    if (!pdo) return STATUS_INVALID_DEVICE_STATE;
+    description.Version = DEVICE_DESCRIPTION_VERSION3;
+    description.Master = TRUE;
+    description.ScatterGather = TRUE;
+    description.InterfaceType = PCIBus;
+    description.DmaAddressWidth = Ctx->HdaDma64Bit ? 64u : 32u;
+    description.MaximumLength = PJ_DMA_MAX_BYTES;
+    adapter = IoGetDmaAdapter(pdo, &description, &mapRegisters);
+    if (!adapter) return STATUS_NOT_SUPPORTED;
+
+    /* IoGetDmaAdapter guarantees the base DMA operations, including
+     * PutDmaAdapter. Remember the reference before checking optional
+     * common-buffer extensions so rollback can always match the get. */
+    Ctx->RomOwnedDmaAdapter = adapter;
+    if (adapter->DmaOperations->Size < FIELD_OFFSET(DMA_OPERATIONS, CreateCommonBufferFromMdl) +
+        sizeof(adapter->DmaOperations->CreateCommonBufferFromMdl) ||
+        !adapter->DmaOperations->CreateCommonBufferFromMdl ||
+        !adapter->DmaOperations->FreeCommonBuffer || SofDeviceRemoved(Ctx)) {
+        adapter->DmaOperations->PutDmaAdapter(adapter);
+        Ctx->RomOwnedDmaAdapter = NULL;
+        return STATUS_NOT_SUPPORTED;
+    }
+    SofLogBreadcrumb("[ROM-DMA] Explicit WDM adapter acquired for this preparation. No DMA published.\n");
+    return STATUS_SUCCESS;
+}
+
+static BOOLEAN SofRomDmaOwnerEmpty(const SOF_DMA_BUFFER *Owner)
+{
+    return !Owner->Mdl && !Owner->VirtualAddress && !Owner->OwnedAdapter &&
+        !Owner->OwnedMappedBytes && !Owner->CommonBuffer && !Owner->Published &&
+        !Owner->Size && !Owner->PhysicalAddress.QuadPart;
+}
+
+/* Must finish before the PnP stop completes. Do not Put an adapter with
+ * even one live mapping or drain obligation. Such a failure deliberately
+ * remains unqualified: Windows requires PutDmaAdapter on PnP stop and
+ * this code cannot enforce a post-stop DMA mapping lifetime. */
+NTSTATUS SofReleaseRomDmaAdapter(PSOF_DEVICE_CONTEXT Ctx)
+{
+    PDMA_ADAPTER adapter;
+    if (!Ctx || KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return STATUS_INVALID_DEVICE_STATE;
+    if (Ctx->RomOwnedDmaCount || Ctx->RomCleanupActive || SofDmaPublicationGateOpen(Ctx) ||
+        Ctx->RomDmaAwaitingDrain ||
+        Ctx->RomFlushPositionAwaitingDrain || SofDmaPublishedSlots(Ctx) ||
+        !SofRomDmaOwnerEmpty(&Ctx->RomFlushPosition))
+        return STATUS_DEVICE_NOT_READY;
+    for (ULONG slot = 0; slot < RTL_NUMBER_OF(Ctx->RetainedDma); ++slot) {
+        if (!SofRomDmaOwnerEmpty(&Ctx->RetainedDma[slot].Data) ||
+            !SofRomDmaOwnerEmpty(&Ctx->RetainedDma[slot].Bdl))
+            return STATUS_DEVICE_NOT_READY;
+    }
+    adapter = Ctx->RomOwnedDmaAdapter;
+    if (!adapter) return STATUS_SUCCESS;
+    Ctx->RomOwnedDmaAdapter = NULL;
+    adapter->DmaOperations->PutDmaAdapter(adapter);
+    SofLogBreadcrumb("[ROM-DMA] Original WDM adapter released after all owners retired.\n");
+    return STATUS_SUCCESS;
+}
+#endif
+
 /* The ROM and DMIC paths use the noncached, MDL-backed allocator.
  * A published mapping still requires independent DMA lifetime qualification. */
 NTSTATUS SofAllocateOwnedDmaBuffer(PSOF_DEVICE_CONTEXT Ctx, ULONG Size,
@@ -501,14 +581,23 @@ NTSTATUS SofAllocateOwnedDmaBuffer(PSOF_DEVICE_CONTEXT Ctx, ULONG Size,
     if (!DmaBuf) return STATUS_INVALID_PARAMETER;
     /* The destination belongs to its current mapping until release completes. */
     if (DmaBuf->Mdl || DmaBuf->OwnedAdapter || DmaBuf->VirtualAddress ||
-        DmaBuf->CommonBuffer || DmaBuf->Published || DmaBuf->OwnedMappedBytes)
+        DmaBuf->CommonBuffer || DmaBuf->Published || DmaBuf->OwnedMappedBytes ||
+        DmaBuf->Size || DmaBuf->PhysicalAddress.QuadPart)
         return STATUS_DEVICE_BUSY;
-    if (!Ctx || !Ctx->DmaEnabler || Ctx->BootDmaStopUnconfirmed ||
+    if (!Ctx || Ctx->BootDmaStopUnconfirmed ||
         Ctx->AudioDmaFaulted || SofDeviceRemoved(Ctx))
         return STATUS_INVALID_DEVICE_STATE;
     if (Direction != WdfDmaDirectionWriteToDevice && Direction != WdfDmaDirectionReadFromDevice)
         return STATUS_INVALID_PARAMETER;
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || !Ctx->HardwarePrepared ||
+        !Ctx->RomOwnedDmaAdapter || Ctx->RomOwnedDmaCount >= 5u)
+        return STATUS_INVALID_DEVICE_STATE;
+    adapter = Ctx->RomOwnedDmaAdapter;
+#else
+    if (!Ctx->DmaEnabler) return STATUS_INVALID_DEVICE_STATE;
     adapter = WdfDmaEnablerWdmGetDmaAdapter(Ctx->DmaEnabler, Direction);
+#endif
     status = SofAllocateUnpublishedMdlDma(adapter, Size, Ctx->HdaDma64Bit,
         Direction == WdfDmaDirectionWriteToDevice ? CommonBufferHardwareAccessReadOnly :
             CommonBufferHardwareAccessWriteOnly, &owned);
@@ -519,6 +608,9 @@ NTSTATUS SofAllocateOwnedDmaBuffer(PSOF_DEVICE_CONTEXT Ctx, ULONG Size,
     DmaBuf->OwnedMappedBytes = owned.MappedBytes;
     DmaBuf->OwnedAdapter = adapter;
     DmaBuf->Size = Size;
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    ++Ctx->RomOwnedDmaCount;
+#endif
     return STATUS_SUCCESS;
 }
 
@@ -607,7 +699,7 @@ SofFreeDmaBuffer(
         return;
     if (DmaBuf->Published) {
         /* Never turn caller error into unmapping/reuse of a live BDL.
-         * Parent-owned mappings still require an independent PnP proof. */
+         * All published mappings require an independent PnP proof. */
         Ctx->AudioDmaFaulted = TRUE;
         Ctx->BootDmaStopUnconfirmed = TRUE;
         SofLogBreadcrumb("[DMA] Refusing to free published buffer. Session faulted.\n");
@@ -620,12 +712,23 @@ SofFreeDmaBuffer(
             Ctx->BootDmaStopUnconfirmed = TRUE;
             return;
         }
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+        if (KeGetCurrentIrql() != PASSIVE_LEVEL || !Ctx->RomOwnedDmaCount ||
+            DmaBuf->OwnedAdapter != Ctx->RomOwnedDmaAdapter) {
+            Ctx->AudioDmaFaulted = TRUE;
+            Ctx->BootDmaStopUnconfirmed = TRUE;
+            return;
+        }
+#endif
         owned.Pages = DmaBuf->Mdl;
         owned.SystemAddress = DmaBuf->VirtualAddress;
         owned.LogicalAddress = DmaBuf->PhysicalAddress;
         owned.MappedBytes = DmaBuf->OwnedMappedBytes;
         owned.MappingCreated = TRUE;
         SofReleaseUnpublishedMdlDma(DmaBuf->OwnedAdapter, &owned);
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+        --Ctx->RomOwnedDmaCount;
+#endif
     } else if (DmaBuf->CommonBuffer) {
         WdfObjectDelete(DmaBuf->CommonBuffer);
     } else {
@@ -1760,13 +1863,13 @@ static BOOLEAN SofRomDrainOwnerValid(PSOF_DMA_BUFFER Owner)
         !(Owner->PhysicalAddress.LowPart & (PAGE_SIZE - 1u));
 }
 
-/* Borrowed adapter pointers cannot be dereferenced until the platform
- * provider guarantees their lifetime. Validate every table under lease
+/* Even explicitly held adapter pointers cannot be dereferenced after
+ * device loss until the platform guarantees their lifetime. Validate every table under lease
  * before modifying even one owner. */
-static BOOLEAN SofRomDrainAdapterValid(PSOF_DMA_BUFFER Owner)
+static BOOLEAN SofRomDrainAdapterValid(PSOF_DEVICE_CONTEXT Ctx, PSOF_DMA_BUFFER Owner)
 {
     PDMA_ADAPTER adapter = Owner->OwnedAdapter;
-    return adapter->DmaOperations &&
+    return adapter == Ctx->RomOwnedDmaAdapter && adapter->DmaOperations &&
         adapter->DmaOperations->Size >= FIELD_OFFSET(DMA_OPERATIONS, FreeCommonBuffer) +
             sizeof(adapter->DmaOperations->FreeCommonBuffer) &&
         adapter->DmaOperations->FreeCommonBuffer != NULL;
@@ -1836,6 +1939,8 @@ static NTSTATUS SofReleaseRomOwners(PSOF_DEVICE_CONTEXT Ctx)
                 return STATUS_DEVICE_CONFIGURATION_ERROR;
         }
     }
+    if (!Ctx->RomOwnedDmaAdapter || Ctx->RomOwnedDmaCount != count)
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
     if (!SofRomFlushLeaseValid(Ctx) || SofDmaPublishedSlots(Ctx) ||
         awaiting != (ULONG)InterlockedCompareExchange(&Ctx->RomDmaAwaitingDrain, 0, 0))
         return STATUS_DEVICE_NOT_READY;
@@ -1846,7 +1951,7 @@ static NTSTATUS SofReleaseRomOwners(PSOF_DEVICE_CONTEXT Ctx)
     }
     if (!lease.Release) return STATUS_DEVICE_NOT_READY;
     for (ULONG i = 0; i < count; ++i) {
-        if (!SofRomDrainAdapterValid(owners[i])) {
+        if (!SofRomDrainAdapterValid(Ctx, owners[i])) {
             lease.Release(lease.Context);
             return STATUS_DEVICE_CONFIGURATION_ERROR;
         }
@@ -2116,10 +2221,12 @@ static NTSTATUS SofValidateRomStagedMappings(PSOF_DEVICE_CONTEXT Ctx,
     PSOF_DMA_BUFFER owners[] = {Firmware, FirmwareBdl, Iccmax->Data,
         Iccmax->Bdl, &Ctx->RomFlushPosition};
 
+    if (!Ctx->RomOwnedDmaAdapter || Ctx->RomOwnedDmaCount != RTL_NUMBER_OF(owners))
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
     for (ULONG i = 0; i < RTL_NUMBER_OF(owners); ++i) {
         PSOF_DMA_BUFFER owner = owners[i];
         if (!owner || owner->Published || !owner->Mdl || !owner->VirtualAddress ||
-            !owner->OwnedAdapter || owner->CommonBuffer || !owner->Size ||
+            owner->OwnedAdapter != Ctx->RomOwnedDmaAdapter || owner->CommonBuffer || !owner->Size ||
             owner->OwnedMappedBytes < owner->Size ||
             (owner->OwnedMappedBytes & (PAGE_SIZE - 1u)) ||
             !owner->PhysicalAddress.QuadPart ||

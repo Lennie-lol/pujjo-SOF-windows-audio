@@ -732,6 +732,10 @@ SofEvtDevicePrepareHardware(
         }
     }
 
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    status = SofPrepareRomDmaAdapter(ctx);
+    if (status != STATUS_SUCCESS) goto PreparationFailed;
+#endif
     ctx->HardwarePrepared = TRUE;
     SofLogBreadcrumb("[10a] BAR resources and host IPC state prepared\n");
     DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_INFO_LEVEL,
@@ -828,6 +832,15 @@ SofEvtDeviceReleaseHardware(
     ctx->NhltTableSize = 0;
     RtlZeroMemory(&ctx->NhltInfo, sizeof(ctx->NhltInfo));
 
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    /* Start/stop ownership is independent of the framework DMA enabler.
+     * Outstanding DMA must have been drained before ReleaseHardware. */
+    NTSTATUS adapterStatus = SofReleaseRomDmaAdapter(ctx);
+    if (adapterStatus != STATUS_SUCCESS) {
+        SofLogBreadcrumb("[ROM-DMA] Cannot retire original adapter: outstanding DMA ownership.\n");
+        status = adapterStatus;
+    }
+#endif
     ctx->WdfInterrupt = NULL; /* KMDF owns deletion after this callback. */
     ctx->IsMsi = FALSE;
     /* Revoke detach confirmation before the original MMIO mapping goes

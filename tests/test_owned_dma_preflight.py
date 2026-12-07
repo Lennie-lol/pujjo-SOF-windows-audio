@@ -59,6 +59,7 @@ typedef struct {
  size_t Size;
  void (*FreeCommonBuffer)(PDMA_ADAPTER,ULONG,PHYSICAL_ADDRESS,PVOID,BOOLEAN);
  NTSTATUS (*CreateCommonBufferFromMdl)(PDMA_ADAPTER,PMDL,void*,ULONG,PHYSICAL_ADDRESS*);
+ void (*PutDmaAdapter)(PDMA_ADAPTER);
 } DMA_OPERATIONS;
 struct _DMA_ADAPTER { DMA_OPERATIONS *DmaOperations; int access; };
 #define PAGE_SIZE 4096u
@@ -155,11 +156,19 @@ static size_t RtlCompareMemory(void *a,const void *b,size_t n) {
 wrapper = loader[loader.index("NTSTATUS SofAllocateOwnedDmaBuffer("):loader.index("\n}", loader.index("NTSTATUS SofAllocateOwnedDmaBuffer("))+2]
 release_start = loader.index("VOID\nSofFreeDmaBuffer(")
 release = loader[release_start:loader.index("\n}", release_start)+2]
+adapter_start = loader.index("#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE\n/* One explicit WDM adapter")
+adapter_end = loader.index("/* The ROM and DMIC paths", adapter_start)
+adapter_lifetime = loader[adapter_start:adapter_end]
+device = (root / "src/driver/Device.c").read_text()
+assert device.index("SofDiscoverHdaCaps(ctx)") < device.index("SofPrepareRomDmaAdapter(ctx)") < device.index("ctx->HardwarePrepared = TRUE;")
+assert device.index("SofCloseDmaPublicationGate(ctx)") < device.index("SofReleaseRomDmaAdapter(ctx)") < device.index("SofInvalidateDmaPublicationGate(ctx)")
+assert "IoGetDmaAdapter" not in loader[stage:stage_end]
 body += r"""
 #define _In_
 #define _Inout_
 #define STATUS_INVALID_DEVICE_STATE -7
 #define STATUS_DEVICE_BUSY -8
+#define STATUS_DEVICE_NOT_READY -9
 typedef enum { WdfDmaDirectionWriteToDevice, WdfDmaDirectionReadFromDevice } WDF_DMA_DIRECTION;
 typedef struct {
  PMDL Mdl; PDMA_ADAPTER OwnedAdapter; ULONG OwnedMappedBytes, Size;
@@ -169,13 +178,46 @@ typedef struct {
 typedef struct {
  PDMA_ADAPTER DmaEnabler;
  BOOLEAN HdaDma64Bit, BootDmaStopUnconfirmed, AudioDmaFaulted, Removed;
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+ PVOID WdfDevice;
+ PDMA_ADAPTER RomOwnedDmaAdapter;
+ ULONG RomOwnedDmaCount, RomDmaAwaitingDrain, RomCleanupActive, slots;
+ BOOLEAN HardwarePrepared, RomFlushPositionAwaitingDrain, gate;
+ SOF_DMA_BUFFER RomFlushPosition;
+ struct { SOF_DMA_BUFFER Data, Bdl; } RetainedDma[30];
+#endif
 } CTX, *PSOF_DEVICE_CONTEXT;
 static int SofDeviceRemoved(CTX *c) {return c->Removed;}
+#ifndef PUJJO_DMIC_ROM_BOOT_CANDIDATE
 static PDMA_ADAPTER WdfDmaEnablerWdmGetDmaAdapter(PDMA_ADAPTER a, int direction) {
  assert(direction==a->access); return a;
 }
+#else
+#define PASSIVE_LEVEL 0
+#define DEVICE_DESCRIPTION_VERSION3 3
+#define PCIBus 5
+typedef void *PDEVICE_OBJECT;
+typedef struct { ULONG Version, InterfaceType, DmaAddressWidth, MaximumLength; BOOLEAN Master, ScatterGather; } DEVICE_DESCRIPTION;
+static unsigned irql, gets, puts_adapter, get_fail, pdo_fail;
+static int KeGetCurrentIrql(void) { return irql; }
+static BOOLEAN SofDmaPublicationGateOpen(CTX *c) {return c->gate;}
+static ULONG SofDmaPublishedSlots(CTX *c) {return c->slots;}
+static PDEVICE_OBJECT WdfDeviceWdmGetPhysicalDevice(PVOID d) {return pdo_fail?NULL:d;}
+static PDMA_ADAPTER IoGetDmaAdapter(PDEVICE_OBJECT pdo, DEVICE_DESCRIPTION *d, ULONG *regs) {
+ assert(pdo && d->Version==3 && d->Master && d->ScatterGather);
+ assert(d->InterfaceType==PCIBus && d->DmaAddressWidth==(test64?64u:32u));
+ assert(d->MaximumLength==PJ_DMA_MAX_BYTES);
+ if(get_fail) return NULL;
+ ++gets; *regs=16;
+ return pdo;
+}
+static void put_adapter(PDMA_ADAPTER adapter) {
+ assert(adapter && !count && totalPages==released && totalMapped==unmapped);
+ assert(gets==puts_adapter+1); ++puts_adapter;
+}
+#endif
 static void WdfObjectDelete(PVOID p) { (void)p; assert(0); }
-""" + wrapper + release
+""" + adapter_lifetime + wrapper + release
 cases = r'''
 static void reset(void) {
  assert(!count);
@@ -185,7 +227,7 @@ static void check(void) {
  assert(!count && totalPages==released && totalMapped==unmapped);
 }
 int main(void) {
- DMA_OPERATIONS ops={sizeof(ops),unmap,create};
+ DMA_OPERATIONS ops={sizeof(ops),unmap,create,NULL};
  struct _DMA_ADAPTER adapter={&ops,CommonBufferHardwareAccessReadOnly};
  struct _DMA_ADAPTER writeAdapter={&ops,CommonBufferHardwareAccessWriteOnly};
  UCHAR *payload=malloc(700000); assert(payload); memset(payload,0xab,700000);
@@ -231,6 +273,7 @@ int main(void) {
   assert(!attempts);
  }
  reset(); stageMode=0;
+#ifndef PUJJO_DMIC_ROM_BOOT_CANDIDATE
  CTX c={.DmaEnabler=&adapter,.HdaDma64Bit=1};
  SOF_DMA_BUFFER b={0};
  test64=1;
@@ -258,6 +301,87 @@ int main(void) {
  SofFreeDmaBuffer(&c,&other); check();
  c.Removed=1;
  assert(SofAllocateOwnedDmaBuffer(&c,4096,1,&other)==STATUS_INVALID_DEVICE_STATE);
+#else
+ for(test64=0;test64<2;++test64) {
+  reset();
+  CTX c={.WdfDevice=&adapter,.HdaDma64Bit=test64,.HardwarePrepared=1};
+  SOF_DMA_BUFFER *b=&c.RetainedDma[0].Data;
+  ops.PutDmaAdapter=put_adapter;
+  gets=puts_adapter=0;
+  irql=2;
+  assert(SofPrepareRomDmaAdapter(&c)==STATUS_INVALID_DEVICE_STATE);
+  irql=0; pdo_fail=1;
+  assert(SofPrepareRomDmaAdapter(&c)==STATUS_INVALID_DEVICE_STATE);
+  pdo_fail=0; get_fail=1;
+  assert(SofPrepareRomDmaAdapter(&c)==STATUS_NOT_SUPPORTED);
+  get_fail=0;
+  assert(!gets && !puts_adapter && !c.RomOwnedDmaAdapter);
+  ops.CreateCommonBufferFromMdl=NULL;
+  assert(SofPrepareRomDmaAdapter(&c)==STATUS_NOT_SUPPORTED);
+  assert(gets==1 && puts_adapter==1 && !c.RomOwnedDmaAdapter);
+  ops.CreateCommonBufferFromMdl=create;
+  assert(SofAllocateOwnedDmaBuffer(&c,PAGE_SIZE,0,b)==STATUS_INVALID_DEVICE_STATE);
+  assert(SofPrepareRomDmaAdapter(&c)==0 && gets==2 && puts_adapter==1);
+  assert(SofPrepareRomDmaAdapter(&c)==STATUS_INVALID_DEVICE_STATE);
+  assert(c.RomOwnedDmaAdapter==&adapter && !c.DmaEnabler);
+  failAt=1; fault=6;
+  assert(SofAllocateOwnedDmaBuffer(&c,PAGE_SIZE,0,b)<0);
+  assert(!c.RomOwnedDmaCount && !b->Mdl && puts_adapter==1);
+  check(); reset();
+  assert(SofAllocateOwnedDmaBuffer(&c,7001,0,b)==0);
+  assert(b->OwnedAdapter==&adapter && c.RomOwnedDmaCount==1);
+  assert(SofAllocateOwnedDmaBuffer(&c,PAGE_SIZE,0,b)==STATUS_DEVICE_BUSY);
+  assert(SofReleaseRomDmaAdapter(&c)==STATUS_DEVICE_NOT_READY && puts_adapter==1);
+  c.RomOwnedDmaCount=0; /* A corrupt count cannot hide a retained owner. */
+  assert(SofReleaseRomDmaAdapter(&c)==STATUS_DEVICE_NOT_READY);
+  c.RomOwnedDmaCount=1;
+  b->Published=1;
+  SofFreeDmaBuffer(&c,b);
+  assert(b->Published && c.RomOwnedDmaCount==1 && !released);
+  c.BootDmaStopUnconfirmed=c.AudioDmaFaulted=0;
+  b->Published=0; /* Model the platform grant; production gate is unchanged. */
+  b->OwnedAdapter=&writeAdapter;
+  SofFreeDmaBuffer(&c,b);
+  assert(c.RomOwnedDmaCount==1 && !released);
+  b->OwnedAdapter=&adapter;
+  c.BootDmaStopUnconfirmed=c.AudioDmaFaulted=0;
+  SofFreeDmaBuffer(&c,b);
+  check(); assert(!c.RomOwnedDmaCount && puts_adapter==1);
+  reset();
+  SOF_DMA_BUFFER *owners[]={&c.RetainedDma[0].Data,&c.RetainedDma[0].Bdl,
+    &c.RetainedDma[7].Data,&c.RetainedDma[7].Bdl,&c.RomFlushPosition};
+  for(unsigned i=0;i<5;++i){
+   adapter.access=(i%2==0);
+   assert(SofAllocateOwnedDmaBuffer(&c,PAGE_SIZE,(WDF_DMA_DIRECTION)adapter.access,owners[i])==0);
+   assert(owners[i]->OwnedAdapter==&adapter && c.RomOwnedDmaCount==i+1);
+  }
+  SOF_DMA_BUFFER extra={0};
+  assert(SofAllocateOwnedDmaBuffer(&c,PAGE_SIZE,0,&extra)==STATUS_INVALID_DEVICE_STATE);
+  assert(SofReleaseRomDmaAdapter(&c)==STATUS_DEVICE_NOT_READY);
+  c.Removed=1; /* The direct adapter reference is still held in the model. */
+  assert(SofAllocateOwnedDmaBuffer(&c,PAGE_SIZE,0,&extra)==STATUS_INVALID_DEVICE_STATE);
+  for(unsigned i=5;i>0;--i) SofFreeDmaBuffer(&c,owners[i-1]);
+  check();
+  assert(!c.RomOwnedDmaCount && puts_adapter==1);
+  c.RomDmaAwaitingDrain=1;
+  assert(SofReleaseRomDmaAdapter(&c)==STATUS_DEVICE_NOT_READY);
+  c.RomDmaAwaitingDrain=0; c.RomFlushPositionAwaitingDrain=1;
+  assert(SofReleaseRomDmaAdapter(&c)==STATUS_DEVICE_NOT_READY);
+  c.RomFlushPositionAwaitingDrain=0; c.RomCleanupActive=1;
+  assert(SofReleaseRomDmaAdapter(&c)==STATUS_DEVICE_NOT_READY);
+  c.RomCleanupActive=0; c.slots=1;
+  assert(SofReleaseRomDmaAdapter(&c)==STATUS_DEVICE_NOT_READY);
+  c.slots=0; c.gate=1;
+  assert(SofReleaseRomDmaAdapter(&c)==STATUS_DEVICE_NOT_READY);
+  c.gate=0; irql=2;
+  assert(SofReleaseRomDmaAdapter(&c)==STATUS_INVALID_DEVICE_STATE);
+  irql=0;
+  assert(SofReleaseRomDmaAdapter(&c)==0 && gets==puts_adapter && !c.RomOwnedDmaAdapter);
+  assert(SofReleaseRomDmaAdapter(&c)==0 && gets==puts_adapter);
+  adapter.access=0;
+ }
+ puts("PASS: explicit WDM adapter reference and original-owner ledger; balanced get/put; failed map, foreign adapter, outstanding owner and drain blockade");
+#endif
  free(payload);
  puts("PASS: directional MDL-backed common buffers; no unrestricted retry; both address widths; missing APIs; injected partial allocation, mapping failure, invalid logical spans; reverse unmap-before-page-free");
 }
@@ -265,7 +389,8 @@ int main(void) {
 with tempfile.TemporaryDirectory(prefix="pj_mdl_dma_") as d:
     c=Path(d)/"test.c"; exe=Path(d)/("test.exe" if os.name=="nt" else "test")
     c.write_text(shim+body+cases)
-    subprocess.run([os.environ.get("CC","cc"),"-std=c11","-Wall","-Wextra","-Werror",
+    for defines in ([],["-DPUJJO_DMIC_ROM_BOOT_CANDIDATE"]):
+        subprocess.run([os.environ.get("CC","cc"),"-std=c11","-Wall","-Wextra","-Werror", *defines,
                     *shlex.split(os.environ.get("CFLAGS","")),"-I"+str(root/"src/driver"),
                     str(c),str(root/"src/driver/PujjoDmaPlan.c"),"-o",str(exe)],check=True,timeout=60)
-    subprocess.run([str(exe)],check=True,timeout=20)
+        subprocess.run([str(exe)],check=True,timeout=20)
