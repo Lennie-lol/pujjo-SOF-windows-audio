@@ -1508,7 +1508,7 @@ NTSTATUS SofRestoreBootController(_In_ PSOF_DEVICE_CONTEXT Ctx)
         ULONG mask = *owned[i];
         if (mask) {
             ULONG value = readl(regs[i]);
-        if (value == MAXULONG || SofDeviceRemoved(Ctx)) return STATUS_DEVICE_NOT_READY;
+            if (value == MAXULONG || SofDeviceRemoved(Ctx)) return STATUS_DEVICE_NOT_READY;
             writel(value & ~mask, regs[i]);
             value = readl(regs[i]);
             if (value == MAXULONG || (value & mask)) return STATUS_DEVICE_NOT_READY;
@@ -1756,7 +1756,7 @@ NTSTATUS SofRomFlushHdaPipelines(PSOF_DEVICE_CONTEXT Ctx)
         return STATUS_DEVICE_NOT_READY;
     ULONGLONG start = KeQueryInterruptTime();
     writel(gctl | SOF_HDA_GCTL_FLUSH, bar0 + SOF_HDA_GCTL);
-    BOOLEAN completed = FALSE;
+    ULONG completedControl = MAXULONG;
     LARGE_INTEGER delay;
     delay.QuadPart = -10000LL; /* 1ms at PASSIVE_LEVEL */
     for (ULONG attempt = 0; attempt < 1000u &&
@@ -1769,16 +1769,26 @@ NTSTATUS SofRomFlushHdaPipelines(PSOF_DEVICE_CONTEXT Ctx)
             readl(bar0 + SOF_HDA_DPLBASE) != low ||
             readl(bar0 + SOF_HDA_DPUBASE) != high)
             return STATUS_DEVICE_NOT_READY;
-        if ((flags & SOF_HDA_GSTS_FLUSHED) && !(control & SOF_HDA_GCTL_FLUSH)) {
-            completed = TRUE;
+        if (flags & SOF_HDA_GSTS_FLUSHED) {
+            completedControl = control;
             break;
         }
         KeDelayExecutionThread(KernelMode, FALSE, &delay);
     }
-    if (!completed || KeQueryInterruptTime() - start >= 10000000ull) {
-        SofLogBreadcrumb("[ROM-flush] FCNTRL/FSTS acknowledgement timeout; mappings retained.\n");
+    if (completedControl == MAXULONG || KeQueryInterruptTime() - start >= 10000000ull) {
+        SofLogBreadcrumb("[ROM-flush] No fresh FSTS before timeout; mappings retained.\n");
         return STATUS_IO_TIMEOUT;
     }
+    /* HDA 1.0a §§3.3.7 and 3.3.10 define completion by FSTS and make
+     * FCNTRL read/write. A controller may leave the request bit set. */
+    if ((completedControl & SOF_HDA_GCTL_FLUSH) &&
+        SofRomFlushLeaseValid(Ctx) &&
+        readl(bar0 + SOF_HDA_GCTL) == completedControl &&
+        readl(bar0 + SOF_HDA_DPLBASE) == low &&
+        readl(bar0 + SOF_HDA_DPUBASE) == high)
+        writel(gctl, bar0 + SOF_HDA_GCTL);
+    if (!SofRomFlushLeaseValid(Ctx) || readl(bar0 + SOF_HDA_GCTL) != gctl)
+        return STATUS_DEVICE_NOT_READY;
     /* Re-audit the controller with our original position mapping, then
      * acknowledge only the FSTS we just observed. Refuse foreign state. */
     status = SofAuditColdBootOwnershipWithPosition(Ctx, &stage, &index, low, high);
@@ -2128,12 +2138,15 @@ static NTSTATUS SofStopAndDetachBootStream(PSOF_DEVICE_CONTEXT Ctx, PUCHAR Regis
         writel(0, Registers + SOF_HDA_ADSP_REG_SD_BDLPL);
         writel(0, Registers + SOF_HDA_ADSP_REG_SD_BDLPU);
     }
-    WRITE_REGISTER_UCHAR(Registers + SOF_HDA_ADSP_REG_SD_STS, SOF_HDA_CL_DMA_SD_INT_MASK);
     if (!NT_SUCCESS(SofLoaderDmaAddressesMatch(Registers, 0, 0)))
         return STATUS_DEVICE_NOT_READY;
-    /* Require readable status and control after BDL readback. Late errors
-     * fail the transfer even when the descriptor can safely be retired. */
+    /* Capture W1C errors before acknowledging them. An error arriving
+     * after the first sample must survive teardown in the returned status. */
     UCHAR finalStatus = READ_REGISTER_UCHAR(Registers + SOF_HDA_ADSP_REG_SD_STS);
+    if (finalStatus == 0xffu || SofDeviceRemoved(Ctx)) return STATUS_DEVICE_NOT_READY;
+    *DmaStatus |= finalStatus & SOF_HDA_CL_DMA_SD_INT_MASK;
+    WRITE_REGISTER_UCHAR(Registers + SOF_HDA_ADSP_REG_SD_STS, SOF_HDA_CL_DMA_SD_INT_MASK);
+    finalStatus = READ_REGISTER_UCHAR(Registers + SOF_HDA_ADSP_REG_SD_STS);
     if (finalStatus == 0xffu) return STATUS_DEVICE_NOT_READY;
     *DmaStatus |= finalStatus & SOF_HDA_CL_DMA_SD_INT_MASK;
     ctl = SofCodeLoaderReadControl(Registers);
@@ -2652,6 +2665,7 @@ SofStartFirmwareBoot(
         targetPath, rawFwSize, fwInfo.PayloadSize);
     SofLogBreadcrumb(bmsg);
 
+#ifndef PUJJO_DMIC_ROM_BOOT_CANDIDATE
     /* SOF uuid-registry.txt, in manifest GUID byte order. A firmware image
      * can boot without these modules. Graph operations require a match. */
     {
@@ -2672,6 +2686,7 @@ SofStartFirmwareBoot(
         if (pj_firmware_load_profile(rawFw, rawFwSize, gainUuid, &Ctx->GainProfile) == PJ_CATALOG_OK)
             Ctx->GainModule = Ctx->GainProfile.module;
     }
+#endif
 
     /* The independent hard gate sits before DMA mapping or hardware writes.
      * A clean registry journal is necessary but never sufficient. */

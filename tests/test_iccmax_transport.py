@@ -131,7 +131,7 @@ static SOF_INTEL_DSP_BDL storage[5][PAGE_SIZE/sizeof(SOF_INTEL_DSP_BDL)];
 static unsigned allocs, frees, starts, ctl_reads, poison_ctl_read, fail_allocation;
 static ULONG replacement_bdl;
 static int foreign_after_reset;
-static UCHAR status_after_ack;
+static UCHAR status_after_ack, status_after_reset;
 static PUCHAR drop;
 static ULONG readl(PUCHAR p) { ULONG v; memcpy(&v,p,4); return v; }
 #define SofDspRead32(base,off) readl((base)+(off))
@@ -139,6 +139,8 @@ static unsigned flush_mode, flush_requests;
 static CTX *flush_context;
 static void writel(ULONG v, PUCHAR p) {
     if (p == drop) return;
+    if (p == bar+SOF_HDA_GCTL && flush_mode == 13 &&
+        (*p & SOF_HDA_GCTL_FLUSH) && !(v & SOF_HDA_GCTL_FLUSH)) return;
     memcpy(p,&v,4);
     if (p == bar+SOF_HDA_GCTL && (v & SOF_HDA_GCTL_FLUSH)) {
         ++flush_requests;
@@ -146,7 +148,7 @@ static void writel(ULONG v, PUCHAR p) {
         if (flush_mode == 2) { *p = 0xff; }
         if (flush_mode == 3) { ULONG foreign=0x12340000; memcpy(bar+SOF_HDA_DPLBASE,&foreign,4); }
         if (flush_mode == 4) { assert(flush_context); flush_context->Removed=TRUE; }
-        if (flush_mode == 5) { bar[SOF_HDA_GSTS] |= 2u; } /* FSTS but not FCNTRL clear */
+        if (flush_mode == 5 || flush_mode == 13) { bar[SOF_HDA_GSTS] |= 2u; } /* FCNTRL stays set */
         if (flush_mode == 6) { *p &= (UCHAR)~SOF_HDA_GCTL_FLUSH; } /* no FSTS */
     }
 }
@@ -184,6 +186,9 @@ static void SofCodeLoaderWriteControl(PUCHAR p, ULONG v) {
     if (p == drop) return;
     if ((p[0] & SOF_HDA_SD_CTL_DMA_RESET) && v == 0 && replacement_bdl)
         writel(replacement_bdl,p+SOF_HDA_ADSP_REG_SD_BDLPL);
+    if (p==bar+0x80 && (p[0]&SOF_HDA_SD_CTL_DMA_RESET) &&
+        !(v&SOF_HDA_SD_CTL_DMA_RESET))
+        p[3] |= status_after_reset;
     if (p==bar+0x160 && (p[0]&SOF_HDA_SD_CTL_DMA_RESET) &&
         !(v&SOF_HDA_SD_CTL_DMA_RESET) && foreign_after_reset)
         writel(SOF_HDA_PPCTL_GPROCEN | (1u<<7),bar+0x204);
@@ -274,7 +279,7 @@ static void TestHdaFlush(void) {
     assert(SofAllocateRomFlushPosition(&c)==STATUS_DEVICE_NOT_READY);
     assert(c.RomFlushPosition.Mdl==storage[4] && allocs==5 && frees==5);
 
-    for (unsigned mode=0; mode<13; ++mode) {
+    for (unsigned mode=0; mode<14; ++mode) {
         memset(&c,0,sizeof(c)); memset(bar,0,sizeof(bar));
         c.HardwarePrepared=TRUE; c.Bar0VirtualAddress=bar;
         c.Bar0Length=sizeof(bar); c.Bar4VirtualAddress=bar+4096; c.Bar4Length=4096;
@@ -306,11 +311,13 @@ static void TestHdaFlush(void) {
         if (mode==11) { SofInvalidateDmaPublicationGate(&c); }
         if (mode==12) { flush_mode=0; drop=bar+SOF_HDA_GSTS; }
         NTSTATUS result=SofRomFlushHdaPipelines(&c);
-        assert((result==STATUS_SUCCESS)==(mode==0));
-        assert(c.RomFlushCompleted==(mode==0));
+        int completed = mode==0 || mode==5;
+        assert((result==STATUS_SUCCESS)==completed);
+        assert(c.RomFlushCompleted==completed);
         assert(c.RomFlushPositionAwaitingDrain && c.RomFlushPosition.Published &&
             c.RomDmaAwaitingDrain==0x81 && !frees);
-        if (mode==0) {
+        if (completed) {
+            assert(readl(bar+SOF_HDA_GCTL)==SOF_HDA_GCTL_RESET);
             assert(readl(bar+SOF_HDA_DPLBASE)==0 && readl(bar+SOF_HDA_DPUBASE)==0);
             assert(SofVerifyBootControllerIdle(&c)==STATUS_SUCCESS);
             assert(SofRomFlushHdaPipelines(&c)==STATUS_SUCCESS && flush_requests==1);
@@ -319,6 +326,10 @@ static void TestHdaFlush(void) {
             assert(SofRomFlushHdaPipelines(&c)!=STATUS_SUCCESS && !flush_requests);
         } else {
             assert(flush_requests==1);
+            if (mode==13) {
+                assert(bar[SOF_HDA_GSTS] & SOF_HDA_GSTS_FLUSHED);
+                assert(readl(bar+SOF_HDA_DPLBASE)==PAGE_SIZE);
+            }
             assert(SofRomFlushHdaPipelines(&c)!=STATUS_SUCCESS && flush_requests==1);
         }
     }
@@ -657,10 +668,10 @@ int main(void) {
         status_after_ack=0xff;
         assert(SofStopIccmaxDma(&c,&d)==STATUS_DEVICE_NOT_READY);
         assert(d.Published && !frees && readl(bar+0x98)==0);
-        bar[0x83]=0; status_after_ack=0x10;
+        bar[0x83]=0; status_after_ack=0; status_after_reset=0x10;
         assert(SofStopIccmaxDma(&c,&d)==STATUS_IO_DEVICE_ERROR);
-        assert(!d.Published && frees==2);
-        status_after_ack=0;
+        assert(!d.Published && frees==2 && !bar[0x83]);
+        status_after_reset=0;
     }
     {
         SOF_ICCMAX_DMA d={0};

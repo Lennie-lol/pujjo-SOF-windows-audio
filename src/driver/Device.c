@@ -652,6 +652,7 @@ SofEvtDevicePrepareHardware(
     status = SofIpcInitialize(ctx);
     if (!NT_SUCCESS(status)) goto PreparationFailed;
 
+#ifndef PUJJO_DMIC_ROM_BOOT_CANDIDATE
     /* Start every endpoint muted. */
     for (ULONG ep = 0; ep < SOF_ENDPOINT_COUNT; ep++) {
         ctx->DefaultVolumeLevelDb[ep][0] = 0;
@@ -731,6 +732,7 @@ SofEvtDevicePrepareHardware(
             WdfRegistryClose(paramKey);
         }
     }
+#endif /* PUJJO_DMIC_ROM_BOOT_CANDIDATE */
 
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
     status = SofPrepareRomDmaAdapter(ctx);
