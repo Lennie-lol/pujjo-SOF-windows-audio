@@ -11,10 +11,13 @@ param(
     [string]$FirmwarePath,
     [string]$SignedPackageDirectory,
     [string]$SignToolPath,
-    [switch]$InspectLocalBoard
+    [switch]$InspectLocalBoard,
+    [switch]$DmaPreflight,
+    [switch]$RomPreflight
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($RomPreflight -and $DmaPreflight) { throw 'Conflicting diagnostic variants' }
 function Require([bool]$OK, [string]$Why) {
     if (-not $OK) { throw "DSP boot preflight FAILED: $Why" }
 }
@@ -54,8 +57,35 @@ foreach ($name in $names) {
 $infText = Get-Content -LiteralPath (Join-Path $package 'sof_dsp.inf') -Raw
 $versionLines = @($infText -split '\r?\n' | Where-Object { $_ -match '^\s*DriverVer\s*=' })
 Require ($versionLines.Count -eq 1) 'Expected exactly one DriverVer line'
-Require ($versionLines[0].Trim() -eq 'DriverVer=11/23/2026,0.0.3.0') 'Wrong diagnostic package version; expected 0.0.3.0'
-Require ($notice.Contains('Package version 0.0.3.0;')) 'Missing diagnostic package version in notice'
+if ($RomPreflight) {
+    $romVersion = switch -Exact ($versionLines[0].Trim()) {
+        'DriverVer=11/27/2026,0.0.12.0' { '0.0.12.0' }
+        'DriverVer=11/28/2026,0.0.13.0' { '0.0.13.0' }
+        'DriverVer=11/28/2026,0.0.14.0' { '0.0.14.0' }
+        'DriverVer=11/28/2026,0.0.15.0' { '0.0.15.0' }
+        'DriverVer=11/29/2026,0.0.17.0' { '0.0.17.0' }
+        default { throw 'Wrong ROM readiness package version' }
+    }
+    Require ($notice.Contains("Package version ${romVersion};") -and $notice.Contains('read-only controller and PCI capability snapshot; no DMA enabler or IRQ')) 'Missing ROM readiness notice'
+    if ($romVersion -eq '0.0.17.0') {
+        Require ($notice.Contains('D3cold device and bus capability queries only')) 'Missing v17 power evidence notice'
+    }
+} elseif ($DmaPreflight) {
+    $dmaVersion = switch -Exact ($versionLines[0].Trim()) {
+        'DriverVer=11/27/2026,0.0.9.2' { '0.0.9.2' }
+        'DriverVer=12/01/2026,0.0.25.0' { '0.0.25.0' }
+        default { throw 'Wrong DMA admission package version' }
+    }
+    Require ($notice.Contains("Package version ${dmaVersion};") -and $notice.Contains('unpublished common buffers and MDL-backed mappings only')) 'Missing DMA admission notice'
+    if ($dmaVersion -eq '0.0.25.0') {
+        Require ($notice.Contains('seven directional IOMMU mappings')) 'Missing v25 directional access notice'
+        Require ($infText.Contains('HKR,"DMA Management","RemappingSupported",0x00010001,1')) 'Missing DMA remapping opt-in'
+    }
+} else {
+    Require ($versionLines[0].Trim() -eq 'DriverVer=11/26/2026,0.0.8.0') 'Wrong diagnostic package version; expected 0.0.8.0'
+    Require ($notice.Contains('Package version 0.0.8.0;')) 'Missing diagnostic package version in notice'
+}
+Require ($notice.Contains('DMA and firmware execution locked')) 'Missing DMA lifetime hold notice'
 Require ($infText.Contains('PCI\VEN_8086&DEV_54C8&SUBSYS_00000000')) 'Wrong DSP PCI ID'
 Require ($infText.Contains('AddService = sof_dsp')) 'Wrong or missing driver service'
 foreach ($setting in @('SafeBootPolicy','BootSafetyToken','ArmedTesting','EnablePortCls','EnableS0Idle','EnableUsbOffload')) {

@@ -19,6 +19,7 @@
 #include <ntstrsafe.h>
 #include <hdaudio.h>
 #include "UsbOffload.h"
+#include "Loader.h"
 #include "PujjoAudioBus.h"
 #else
 #include <windows.h>
@@ -175,6 +176,10 @@ typedef struct _SOF_DEVICE_CONTEXT {
     pj_firmware_profile CopierProfile;
     pj_firmware_profile GainProfile;
     WDFDMAENABLER       DmaEnabler;
+#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+    PDMA_ADAPTER        RomOwnedDmaAdapter; /* One explicit IoGetDmaAdapter reference. */
+    ULONG               RomOwnedDmaCount; /* Live MDL maps; serialized ROM lifecycle. */
+#endif
 
     /* PCI Identity */
     /** @brief PCI Vendor ID (0x8086 for Intel, 0x1022 for AMD). */
@@ -253,7 +258,35 @@ typedef struct _SOF_DEVICE_CONTEXT {
     BOOLEAN             DspNeedsPowerDown;
     ULONG               BootPpBitsAdded;
     ULONG               BootIntBitsAdded;
+    ULONG               BootSpibBitsAdded; /* Credits/enables owned by boot setup. */
+    BOOLEAN             RomBootShutdownComplete;
+    BOOLEAN             RomFlushPositionAwaitingDrain; /* Set before any DPBASE write; never retired by FSTS. */
+    BOOLEAN             RomFlushPositionProgrammed;
+    BOOLEAN             RomFlushAttempted;
+    BOOLEAN             RomFlushCompleted;
+    volatile LONG       FirmwareBootClaimed; /* One attempt per device lifetime, including rollback. */
+    volatile LONG       RomCleanupActive; /* Serializes inspection and retirement of DMA owners. */
+    volatile LONG       RomDrainReleaseStarted; /* One release attempt per original device generation. */
     BOOLEAN             BootDmaStopUnconfirmed;
+    /* Atomic admission/descriptor ledger: bits 0..29 own published or
+     * potentially published slots; bit 30 is journal admission, bit 31
+     * permanently closes this WDF-device generation. Never reset on resume. */
+    volatile LONG       DmaPublicationState;
+    volatile LONG       RomDmaAwaitingDrain; /* One bit per exposed one-shot stream. */
+#ifdef PUJJO_DMIC_DMA_PREFLIGHT
+    volatile LONG       PreflightBuffersCreated;
+    volatile LONG       PreflightBuffersDestroyed;
+#endif
+#ifdef _KERNEL_MODE
+    /* Boot pairs are allocated directly here before setup. Capture may
+     * transfer a failed-detach pair here. Owners belong to the original
+     * WDF device and prepared BAR generation; never adopt a new mapping. */
+    struct {
+        SOF_DMA_BUFFER Data;
+        SOF_DMA_BUFFER Bdl;
+    } RetainedDma[30];
+    SOF_DMA_BUFFER RomFlushPosition; /* Independent noncached position/flush target. */
+#endif
     ULONG               StreamDescriptorMask;
     ULONG               StreamTagMask[2];
     /** @brief Current power state (PowerDeviceD0, PowerDeviceD3, etc.). */
