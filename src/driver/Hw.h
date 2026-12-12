@@ -195,6 +195,11 @@ typedef struct _SOF_DSP_HW_DESC {
 
 /** @brief Global Control Reset bit. Write 0 to enter reset; write 1 and poll to exit. */
 #define SOF_HDA_GCTL_RESET                  0x00000001
+#define SOF_HDA_GCTL_FLUSH                  0x00000002u
+#define SOF_HDA_GSTS                        0x10u
+#define SOF_HDA_GSTS_FLUSHED                0x0002u /* W1C */
+#define SOF_HDA_DPLBASE                     0x70u
+#define SOF_HDA_DPUBASE                     0x74u
 
 /** @brief Wake Status register (BAR0: 0x0E). Indicates codec or link wake events. */
 #define SOF_HDA_WAKESTS                     0x0E
@@ -383,6 +388,7 @@ typedef struct _SOF_DSP_HW_DESC {
 
 /** @brief Stream Control DMA Run bit (SD_CTL BIT 1). */
 #define SOF_HDA_SD_CTL_DMA_START            0x02
+#define SOF_HDA_SD_CTL_TRAFFIC_PRIORITY     0x00040000u
 
 /** @brief Stream Control interrupt mask (IOCE + FEIE + DEIE). */
 #define SOF_HDA_CL_DMA_SD_INT_MASK          0x1C
@@ -554,6 +560,10 @@ typedef struct _SOF_INTEL_DSP_BDL {
 
 /** @brief Intel cAVS FSR bit 31: ROM has halted after an error. */
 #define SOF_FSR_HALTED_MASK               0x80000000u
+
+/* cAVS ROM module 0, CSE_IMAGE_VALIDATED. Wait-state bits are independent. */
+#define SOF_CAVS_ROM_IMAGE_VALIDATED(fsr) \
+    (((fsr) & (SOF_FSR_HALTED_MASK | 0x70000000u | FSR_STATE_MASK)) == 0x13u)
 
 /** @brief Firmware status: Initializing ROM hardware. */
 #define FSR_STATE_INIT                      0x0
