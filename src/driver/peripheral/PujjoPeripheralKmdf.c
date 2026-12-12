@@ -143,6 +143,15 @@ static NTSTATUS RuntimePrepare(PVOID context, PVOID owner, const PUJJO_PERIPHERA
         status = STATUS_DEVICE_BUSY;
         goto Done;
     }
+    /* Validate an amplifier request before acquiring a route lease. */
+#ifndef PJ_TARGET_CODEC
+    if (profile->GainLimitApplied != 1u || (profile->SdbPolarity != Pj1019SdbActiveLow &&
+        profile->SdbPolarity != Pj1019SdbActiveHigh) || profile->CalibrationMs < 300u ||
+        profile->CalibrationMs > 2000u) {
+        status = STATUS_ACCESS_DENIED;
+        goto Done;
+    }
+#endif
     ctx->RouteOwner = owner;
 #ifdef PJ_TARGET_CODEC
     if (ctx->RuntimeConnectionKnown &&
@@ -163,12 +172,6 @@ static NTSTATUS RuntimePrepare(PVOID context, PVOID owner, const PUJJO_PERIPHERA
     if (NT_SUCCESS(status))
         status = Pj5682sSpbStartControl(&ctx->RuntimeSpb, &profile->Codec, &profile->CodecAnalog);
 #else
-    if (profile->GainLimitApplied != 1u || (profile->SdbPolarity != Pj1019SdbActiveLow &&
-        profile->SdbPolarity != Pj1019SdbActiveHigh) || profile->CalibrationMs < 300u ||
-        profile->CalibrationMs > 2000u) {
-        status = STATUS_ACCESS_DENIED;
-        goto Done;
-    }
     if (!ctx->RuntimeGpio.Opened) {
         status = Pj1019GpioOpen(ctx->Device, ctx->Evidence.connection_low,
             ctx->Evidence.connection_high, (PJ1019_SDB_POLARITY)profile->SdbPolarity,
@@ -288,6 +291,9 @@ static NTSTATUS RuntimeDisconnect(PJ_DEV_CONTEXT *ctx, BOOLEAN release)
 EVT_WDF_DRIVER_DEVICE_ADD PjEvtDeviceAdd;
 EVT_WDF_DEVICE_PREPARE_HARDWARE PjEvtPrepareHardware;
 EVT_WDF_DEVICE_RELEASE_HARDWARE PjEvtReleaseHardware;
+#if defined(PJ_PERIPHERAL_RUNTIME) && defined(PJ_TARGET_AMP)
+EVT_WDF_DEVICE_SURPRISE_REMOVAL PjEvtAmpSurpriseRemoval;
+#endif
 #if defined(PJ_TARGET_CODEC) && defined(PJ5682S_ENABLE_READONLY_PROBE) || defined(PJ_PERIPHERAL_RUNTIME)
 EVT_WDF_DEVICE_D0_ENTRY PjEvtD0Entry;
 EVT_WDF_DEVICE_D0_EXIT PjEvtD0Exit;
@@ -311,6 +317,9 @@ NTSTATUS PjEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnp);
     pnp.EvtDevicePrepareHardware = PjEvtPrepareHardware;
     pnp.EvtDeviceReleaseHardware = PjEvtReleaseHardware;
+#if defined(PJ_PERIPHERAL_RUNTIME) && defined(PJ_TARGET_AMP)
+    pnp.EvtDeviceSurpriseRemoval = PjEvtAmpSurpriseRemoval;
+#endif
 #if defined(PJ_TARGET_CODEC) && defined(PJ5682S_ENABLE_READONLY_PROBE) || defined(PJ_PERIPHERAL_RUNTIME)
     pnp.EvtDeviceD0Entry = PjEvtD0Entry;
     pnp.EvtDeviceD0Exit = PjEvtD0Exit;
@@ -485,6 +494,21 @@ NTSTATUS PjEvtD0Exit(WDFDEVICE Device, WDF_POWER_DEVICE_STATE TargetState)
 {
     UNREFERENCED_PARAMETER(TargetState);
     return RuntimeDisconnect(PjGetDeviceContext(Device), FALSE);
+}
+#endif
+
+#if defined(PJ_PERIPHERAL_RUNTIME) && defined(PJ_TARGET_AMP)
+VOID PjEvtAmpSurpriseRemoval(WDFDEVICE Device)
+{
+    PJ_DEV_CONTEXT *ctx = PjGetDeviceContext(Device);
+    RuntimeLock(ctx);
+    InterlockedExchangePointer(&ctx->ActiveOwner, NULL);
+    ctx->Online = FALSE;
+    ctx->ResourceEvidenceValid = FALSE;
+    /* The target is no longer accessible. Record an uncertain shutdown;
+     * ReleaseHardware will close the target without issuing GPIO I/O. */
+    Pj1019GpioMarkRemoved(&ctx->RuntimeGpio);
+    RuntimeUnlock(ctx);
 }
 #endif
 

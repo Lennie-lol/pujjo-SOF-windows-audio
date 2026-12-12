@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* Resource Hub based GPIO I/O backend. SOURCE-ONLY, NEVER INVOKED by probe.
+/* Resource Hub based GPIO I/O backend. Runtime opt-in only; never invoked by default probe.
  * Does NOT use ACPI physical GPIO number 75, nor access controller registers.
  * The amp may need a platform-specific logical polarity check before use.
  * WDK compilation and real-hardware behavior are NOT yet verified. */
@@ -39,7 +39,10 @@ NTSTATUS Pj1019GpioSetPower(PJ1019_GPIO_WINDOWS *gpio, BOOLEAN powered)
     PAGED_CODE();
     if (!gpio || !gpio->Lock) return STATUS_INVALID_PARAMETER;
     WdfWaitLockAcquire(gpio->Lock, NULL);
-    if (powered && !gpio->Opened) {
+    if (gpio->Removed) {
+        status = powered ? STATUS_DEVICE_NOT_READY :
+            (gpio->Faulted && !gpio->ShutdownConfirmed ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS);
+    } else if (powered && !gpio->Opened) {
         status = STATUS_INVALID_DEVICE_STATE;
     } else if (powered && !gpio->Powered) {
         /* New hardware epoch. Re-establish SDB off before admitting work. */
@@ -75,6 +78,12 @@ NTSTATUS Pj1019GpioOpen(WDFDEVICE device, ULONG idLow, ULONG idHigh,
         WdfWaitLockRelease(gpio->Lock);
         return STATUS_INVALID_DEVICE_STATE;
     }
+    if (gpio->Removed || (gpio->BindingKnown && gpio->Faulted &&
+        !gpio->ShutdownConfirmed && (gpio->ConnectionLow != idLow ||
+        gpio->ConnectionHigh != idHigh || gpio->Polarity != Polarity))) {
+        WdfWaitLockRelease(gpio->Lock);
+        return STATUS_DEVICE_NOT_READY;
+    }
     status = RESOURCE_HUB_CREATE_PATH_FROM_ID(&path, idLow, idHigh);
     if (!NT_SUCCESS(status)) { WdfWaitLockRelease(gpio->Lock); return status; }
     status = WdfIoTargetCreate(device, WDF_NO_OBJECT_ATTRIBUTES, &target);
@@ -88,6 +97,9 @@ NTSTATUS Pj1019GpioOpen(WDFDEVICE device, ULONG idLow, ULONG idHigh,
     }
     gpio->Target = target;
     gpio->Polarity = Polarity;
+    gpio->BindingKnown = TRUE;
+    gpio->ConnectionLow = idLow;
+    gpio->ConnectionHigh = idHigh;
     gpio->ShutdownConfirmed = FALSE;
     gpio->Opened = TRUE;
     gpio->Powered = FALSE;
@@ -110,10 +122,27 @@ NTSTATUS Pj1019GpioClose(PJ1019_GPIO_WINDOWS *gpio)
         WdfObjectDelete(gpio->Target);
     }
     gpio->Target = WDF_NO_HANDLE;
-    gpio->Polarity = Pj1019SdbUnverified;
+    /* An unconfirmed shutdown belongs to the original connection and
+     * polarity. Do not recover it by driving a different binding. */
+    if (!gpio->Faulted || gpio->ShutdownConfirmed) {
+        gpio->Polarity = Pj1019SdbUnverified;
+        gpio->BindingKnown = FALSE;
+    }
     gpio->Opened = FALSE;
     WdfWaitLockRelease(gpio->Lock);
     return status;
+}
+
+void Pj1019GpioMarkRemoved(PJ1019_GPIO_WINDOWS *gpio)
+{
+    PAGED_CODE();
+    if (!gpio || !gpio->Lock) return;
+    WdfWaitLockAcquire(gpio->Lock, NULL);
+    if (gpio->Powered && !gpio->ShutdownConfirmed) gpio->Faulted = TRUE;
+    gpio->Removed = TRUE;
+    gpio->Powered = FALSE;
+    gpio->Calibrated = FALSE;
+    WdfWaitLockRelease(gpio->Lock);
 }
 
 static NTSTATUS WriteLocked(PJ1019_GPIO_WINDOWS *gpio, BOOLEAN enabled)
@@ -123,7 +152,7 @@ static NTSTATUS WriteLocked(PJ1019_GPIO_WINDOWS *gpio, BOOLEAN enabled)
     WDF_REQUEST_SEND_OPTIONS options;
     NTSTATUS status;
 
-    if (!gpio->Opened || !gpio->Target || !gpio->Powered)
+    if (gpio->Removed || !gpio->Opened || !gpio->Target || !gpio->Powered)
         return STATUS_INVALID_DEVICE_STATE;
     gpio->ShutdownConfirmed = FALSE;
     value = (!!enabled == (gpio->Polarity == Pj1019SdbActiveHigh)) ? 1u : 0u;

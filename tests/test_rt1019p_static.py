@@ -20,7 +20,11 @@ runtime = probe.split('#ifdef PJ_PERIPHERAL_RUNTIME\nstatic VOID RuntimeLock', 1
 runtime, pnp = runtime.split('#endif\n\nEVT_WDF_DRIVER_DEVICE_ADD', 1)
 assert runtime.count('Pj1019GpioOpen(') == 1
 assert 'Pj1019GpioOpen(' not in pnp
-assert runtime.index('profile->GainLimitApplied != 1u') < runtime.index('Pj1019GpioOpen(')
+assert runtime.index('profile->GainLimitApplied != 1u') < runtime.index('ctx->RouteOwner = owner;') < runtime.index('Pj1019GpioOpen(')
+assert 'pnp.EvtDeviceSurpriseRemoval = PjEvtAmpSurpriseRemoval;' in pnp
+removed = pnp.split('VOID PjEvtAmpSurpriseRemoval(WDFDEVICE Device)', 1)[1].split('#endif', 1)[0]
+assert 'Pj1019GpioMarkRemoved' in removed and 'Pj1019GpioShutdown' not in removed
+assert 'InterlockedExchangePointer(&ctx->ActiveOwner, NULL)' in removed
 assert 'defined(PJ_TARGET_AMP) && defined(PJ1019_ENABLE_CONTROL)' in probe
 
 assert 'PJ1019_TEST_ONLY_CALLBACKS' not in proj

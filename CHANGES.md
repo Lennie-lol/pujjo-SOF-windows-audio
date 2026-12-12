@@ -11,3 +11,8 @@
 - Added full-source Windows transport tests using WDF doubles, including deterministic concurrent close/read, 1,000 power cycles, short transfers, failed opens, failed sends and reopen. Expanded strict, sanitizer and GCC analyzer matrix.
 
 No hardware activation or security bypass was added. Existing licenses and upstream source remain preserved. Current results supersede inherited audit reports; historical results are not validation of this release.
+- V27 audited the active DMA drain and mapping-lifetime contract against the
+  authoritative Windows WDM/KMDF and Intel VT-d requirements. No supported
+  provider was found for failed-start or surprise-removal containment, so the
+  ROM-only candidate remains compile-only and no physical package or gate
+  change was made. See `docs/PUJJO_ROM_DMA_V27.md`.
