@@ -35,3 +35,38 @@ function Assert-Baseline($Before, $After) {
         if ($Before.$name -ne $After.$name) { throw "PnP baseline changed: $name" }
     }
 }
+
+# Classify only an unbound, non-started child. Code 0 alone is insufficient.
+# cfg.h: DN_DRIVER_LOADED=0x2, DN_STARTED=0x8, DN_HAS_PROBLEM=0x400.
+function Get-UnboundRollbackDisposition([hashtable]$Properties) {
+    foreach ($name in 'ProblemCode','DevNodeStatus','HasProblem') {
+        if (!$Properties.ContainsKey($name) -or $null -eq $Properties[$name]) {
+            throw "Missing child state property: $name"
+        }
+    }
+    foreach ($name in 'Driver','DriverInfPath','Service') {
+        if ($Properties.ContainsKey($name) -and
+            ![string]::IsNullOrWhiteSpace([string]$Properties[$name])) {
+            throw "Child still reports a binding: $name"
+        }
+    }
+    # Also reject pending enumeration, restart or removal.
+    if (($Properties.DevNodeStatus -band 0x0004012A) -ne 0) {
+        throw 'Child still loaded, started or transitioning'
+    }
+    if ($Properties.ProblemCode -eq 28 -and $Properties.HasProblem -eq $true -and
+        ($Properties.DevNodeStatus -band 0x400) -ne 0) {
+        return 'code28-unbound'
+    }
+    foreach ($name in 'ConfigFlags','InstallState') {
+        if (!$Properties.ContainsKey($name) -or $null -eq $Properties[$name]) {
+            throw "Missing child state property: $name"
+        }
+    }
+    if ($Properties.ProblemCode -eq 0 -and $Properties.HasProblem -eq $false -and
+        ($Properties.DevNodeStatus -band 0x400) -eq 0 -and
+        $Properties.ConfigFlags -eq 0 -and $Properties.InstallState -eq 0) {
+        return 'code0-unbound-discrepancy'
+    }
+    throw 'Unexpected unbound ADSP child state; preserve journal'
+}

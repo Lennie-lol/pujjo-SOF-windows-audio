@@ -21,6 +21,34 @@ foreach ($path in $before.AddedTrust) {
 }
 $target = Get-Target
 Assert-Baseline $before.Target $target
-if ((Get-Property $target.Child 'ProblemCode') -ne 28) { throw 'ADSP child did not return to Code 28' }
+if (@(Get-WindowsDriver -Online | Where-Object {
+    [IO.Path]::GetFileName($_.OriginalFileName) -ieq 'pujjo_adsp_discovery.inf'
+}).Count) { throw 'A discovery package remains staged; preserve journal' }
+if (@(Get-CimInstance Win32_SystemDriver -Filter "Name='pujjo_adsp_discovery'").Count) {
+    throw 'Discovery system driver still registered; preserve journal'
+}
+foreach ($path in $before.AddedTrust) {
+    if (Test-Path -LiteralPath $path) { throw 'Temporary certificate trust remains' }
+}
+$properties = @{}
+foreach ($property in Get-PnpDeviceProperty -InstanceId $target.Child -ErrorAction Stop) {
+    if ($property.KeyName -like 'DEVPKEY_Device_*') {
+        $properties[$property.KeyName.Substring('DEVPKEY_Device_'.Length)] = $property.Data
+    }
+}
+$disposition = Get-UnboundRollbackDisposition $properties
+if ($disposition -eq 'code0-unbound-discrepancy') {
+    # Preserve the original journal and observed state in a separate receipt.
+    # This is cleanup verification, NOT an assertion of exact baseline restoration.
+    $receipt = "$journal.discrepancy.json"
+    if (Test-Path -LiteralPath $receipt) { throw 'Existing discrepancy receipt; preserve journal' }
+    [pscustomobject]@{
+        OriginalJournal=$before; Disposition=$disposition; Target=$target
+        ProblemCode=$properties.ProblemCode; DevNodeStatus=$properties.DevNodeStatus
+        ConfigFlags=$properties.ConfigFlags; InstallState=$properties.InstallState
+        HasProblem=$properties.HasProblem
+    } | ConvertTo-Json -Depth 6 | Out-File -LiteralPath $receipt -NoClobber -Encoding utf8 -ErrorAction Stop
+    Write-Warning "Package and temporary trust removed, but Code 28 was not restored. Evidence: $receipt"
+}
 Remove-Item -LiteralPath $journal
-Write-Host 'Discovery package removed. Parent and HDMI codec bindings match the baseline. Verify playback manually.'
+Write-Host "Cleanup disposition: $disposition. Parent and HDMI codec bindings match the baseline. Verify playback manually."
