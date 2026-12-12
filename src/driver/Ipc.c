@@ -197,6 +197,7 @@ SofIpcDisableInterrupts(_In_ PSOF_DEVICE_CONTEXT Ctx)
     return masked;
 }
 
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
 /**
  * @brief Captures and persists full DSP state, registers, mailboxes, and exception frames.
  *
@@ -521,6 +522,7 @@ SofDspDumpCore(
     ExFreePoolWithTag(dumpBuffer, SOF_DEVICE_TAG);
 }
 
+#endif
 /**
  * @brief Fast Interrupt Service Routine (ISR) check for pending IPC hardware events.
  *
@@ -1089,6 +1091,11 @@ NTSTATUS SofIpcGetBootFirmwareVersion(
                                         SOF_FW_BOOT_READY_RECEIVED);
         ExReleaseRundownProtection(&Ctx->IpcRundown);
     }
+#ifdef PUJJO_SIMPLIFIED_ROM_BOOT
+    if (status == STATUS_SUCCESS &&
+        pj_ipc4_fw_version(reply.Payload, reply.PayloadSize, Version) != PJ_IPC4_VALID)
+        status = STATUS_DEVICE_PROTOCOL_ERROR;
+#else
     if (status == STATUS_SUCCESS) {
         pj_ipc4_boot_caps caps;
         /* One DMIC and one analog lease can coexist. Require the full
@@ -1107,6 +1114,7 @@ NTSTATUS SofIpcGetBootFirmwareVersion(
             DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_INFO_LEVEL, "%s", bmsg);
         }
     }
+#endif
     ExFreePoolWithTag(reply.Payload, SOF_DEVICE_TAG);
     return status;
 }
@@ -1147,6 +1155,7 @@ SofReadRomStatus(
     return SofDspRead32(Ctx->Bar4VirtualAddress, Ctx->HwDesc->RomStatusReg);
 }
 
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
 /**
  * @brief Reads unread Zephyr firmware logs from the DSP SRAM Debug Window.
  *
@@ -1341,3 +1350,5 @@ SofIpc4EnableFwLogs(
 
     return status;
 }
+
+#endif

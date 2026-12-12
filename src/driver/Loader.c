@@ -355,6 +355,10 @@ BOOLEAN SofClaimDmaPublication(PSOF_DEVICE_CONTEXT Ctx, ULONG Slot)
     if (!Ctx || Slot >= 30u || !Ctx->HardwarePrepared ||
         Ctx->BootDmaStopUnconfirmed || Ctx->AudioDmaFaulted || SofDeviceRemoved(Ctx))
         return FALSE;
+#ifdef PUJJO_SIMPLIFIED_ROM_BOOT
+    if (SofDmaRecordIndex(Ctx, Slot) >= RTL_NUMBER_OF(Ctx->RetainedDma))
+        return FALSE;
+#endif
     bit = 1u << Slot;
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
     /* The one-shot loader serializes stream use. Once claimed, this slot
@@ -792,6 +796,7 @@ SofPowerDownDsp(
 
     if (!pj_ipc4_mmio_span_valid(Ctx->Bar4Length, Ctx->HwDesc->RomStatusReg, 4u))
         return STATUS_INVALID_BUFFER_SIZE;
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
     if (Ctx->HwDesc->IsAce) {
     ULONG pwrCtl = (Ctx->HwDesc->Family == SOF_HW_INTEL_ACE_4_0 || Ctx->HwDesc->Family == SOF_HW_INTEL_ACE_3_0) ? PTL_HFPWRCTL2 : MTL_HFPWRCTL;
     ULONG pwrSts = (Ctx->HwDesc->Family == SOF_HW_INTEL_ACE_4_0 || Ctx->HwDesc->Family == SOF_HW_INTEL_ACE_3_0) ? PTL_HFPWRSTS2 : MTL_HFPWRSTS;
@@ -854,7 +859,9 @@ SofPowerDownDsp(
         (SofDspRead32(bar4, MTL_HFDSSCS) & MTL_HFDSSCS_CPA_MASK) ? "1" : "0",
         SofDspRead32(bar4, Ctx->HwDesc->RomStatusReg));
     SofLogBreadcrumb(bmsg);
-    } else {
+    } else
+#endif
+    {
         if (!pj_ipc4_mmio_span_valid(Ctx->Bar4Length, HDA_DSP_REG_ADSPCS, 4u))
             return STATUS_INVALID_BUFFER_SIZE;
         NTSTATUS coreStatus;
@@ -982,8 +989,10 @@ SofConfigureCodeLoaderDma(
                             0u, 0u, Ctx->Bar0Length, &streamIndex))
         return STATUS_DEVICE_CONFIGURATION_ERROR;
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
-    if (FwDmaBuf != &Ctx->RetainedDma[streamIndex].Data ||
-        BdlDmaBuf != &Ctx->RetainedDma[streamIndex].Bdl)
+    ULONG record = SofDmaRecordIndex(Ctx, streamIndex);
+    if (record >= RTL_NUMBER_OF(Ctx->RetainedDma) ||
+        FwDmaBuf != &Ctx->RetainedDma[record].Data ||
+        BdlDmaBuf != &Ctx->RetainedDma[record].Bdl)
         return STATUS_INVALID_PARAMETER;
 #endif
     sdOffset = SOF_HDA_ADSP_LOADER_BASE + (streamIndex * SOF_HDA_ADSP_SD_ENTRY_SIZE);
@@ -1899,8 +1908,8 @@ static NTSTATUS SofReleaseRomOwners(PSOF_DEVICE_CONTEXT Ctx)
     if (!awaiting && !Ctx->RomFlushPositionAwaitingDrain) {
         if (Ctx->RomFlushPosition.Published || SofDmaPublishedSlots(Ctx))
             return STATUS_DEVICE_CONFIGURATION_ERROR;
-        for (ULONG slot = 0; slot < 30u; ++slot) {
-            if (Ctx->RetainedDma[slot].Data.Published || Ctx->RetainedDma[slot].Bdl.Published)
+        for (ULONG i = 0; i < RTL_NUMBER_OF(Ctx->RetainedDma); ++i) {
+            if (Ctx->RetainedDma[i].Data.Published || Ctx->RetainedDma[i].Bdl.Published)
                 return STATUS_DEVICE_CONFIGURATION_ERROR;
         }
         return STATUS_SUCCESS;
@@ -1918,15 +1927,16 @@ static NTSTATUS SofReleaseRomOwners(PSOF_DEVICE_CONTEXT Ctx)
         return STATUS_DEVICE_NOT_READY;
 
     /* The two original stream slots are fixed by the verified geometry. */
-    for (ULONG slot = 0; slot < 30u; ++slot) {
+    for (ULONG i = 0; i < RTL_NUMBER_OF(Ctx->RetainedDma); ++i) {
+        ULONG slot = SofDmaHardwareSlot(Ctx, i);
         if (!(awaiting & (1u << slot))) {
-            if (Ctx->RetainedDma[slot].Data.Published || Ctx->RetainedDma[slot].Bdl.Published)
+            if (Ctx->RetainedDma[i].Data.Published || Ctx->RetainedDma[i].Bdl.Published)
                 return STATUS_DEVICE_CONFIGURATION_ERROR;
             continue;
         }
-        owners[count] = &Ctx->RetainedDma[slot].Bdl;
+        owners[count] = &Ctx->RetainedDma[i].Bdl;
         slots[count++] = slot;
-        owners[count] = &Ctx->RetainedDma[slot].Data;
+        owners[count] = &Ctx->RetainedDma[i].Data;
         slots[count++] = slot;
     }
     owners[count] = &Ctx->RomFlushPosition;
@@ -2172,37 +2182,28 @@ static NTSTATUS SofBindBootDmaPair(PSOF_DEVICE_CONTEXT Ctx, ULONG Slot,
 {
     *Data = NULL;
     *Bdl = NULL;
-    if (!SofDmaPublicationGateOpen(Ctx) || Slot >= RTL_NUMBER_OF(Ctx->RetainedDma))
+    if (!SofDmaPublicationGateOpen(Ctx))
+        return STATUS_DEVICE_NOT_READY;
+    ULONG record = SofDmaRecordIndex(Ctx, Slot);
+    if (record >= RTL_NUMBER_OF(Ctx->RetainedDma))
         return STATUS_DEVICE_NOT_READY;
     if ((SofDmaPublishedSlots(Ctx) & (1u << Slot)) ||
         (InterlockedCompareExchange(&Ctx->RomDmaAwaitingDrain, 0, 0) & (LONG)(1u << Slot)) ||
-        Ctx->RetainedDma[Slot].Data.VirtualAddress ||
-        Ctx->RetainedDma[Slot].Data.Mdl ||
-        Ctx->RetainedDma[Slot].Data.OwnedAdapter ||
-        Ctx->RetainedDma[Slot].Data.CommonBuffer ||
-        Ctx->RetainedDma[Slot].Data.Published ||
-        Ctx->RetainedDma[Slot].Bdl.VirtualAddress ||
-        Ctx->RetainedDma[Slot].Bdl.Mdl ||
-        Ctx->RetainedDma[Slot].Bdl.OwnedAdapter ||
-        Ctx->RetainedDma[Slot].Bdl.CommonBuffer ||
-        Ctx->RetainedDma[Slot].Bdl.Published)
+        Ctx->RetainedDma[record].Data.VirtualAddress ||
+        Ctx->RetainedDma[record].Data.Mdl ||
+        Ctx->RetainedDma[record].Data.OwnedAdapter ||
+        Ctx->RetainedDma[record].Data.CommonBuffer ||
+        Ctx->RetainedDma[record].Data.Published ||
+        Ctx->RetainedDma[record].Bdl.VirtualAddress ||
+        Ctx->RetainedDma[record].Bdl.Mdl ||
+        Ctx->RetainedDma[record].Bdl.OwnedAdapter ||
+        Ctx->RetainedDma[record].Bdl.CommonBuffer ||
+        Ctx->RetainedDma[record].Bdl.Published)
         return STATUS_DEVICE_BUSY;
-    *Data = &Ctx->RetainedDma[Slot].Data;
-    *Bdl = &Ctx->RetainedDma[Slot].Bdl;
+    *Data = &Ctx->RetainedDma[record].Data;
+    *Bdl = &Ctx->RetainedDma[record].Bdl;
     return STATUS_SUCCESS;
 }
-
-typedef struct _SOF_ICCMAX_DMA {
-    PSOF_DMA_BUFFER Data;
-    PSOF_DMA_BUFFER Bdl;
-    PUCHAR Registers;
-    PUCHAR Ppctl;
-    PUCHAR Ltrp;
-    UCHAR OriginalGuardband;
-    BOOLEAN OriginalDecoupled;
-    BOOLEAN RestorePending;
-    BOOLEAN Published;
-} SOF_ICCMAX_DMA;
 
 /* Allocate both ICCMAX owners before any controller mutation. A failed
  * allocation leaves only unpublished records, reclaimed by the caller. */
@@ -2297,8 +2298,10 @@ static NTSTATUS SofStartIccmaxDma(PSOF_DEVICE_CONTEXT Ctx, SOF_ICCMAX_DMA *Dma)
     if (dmaStatus == 0xffu) return STATUS_DEVICE_NOT_READY;
     if (dmaStatus & SOF_HDA_SD_STS_DMA_ERRORS) return STATUS_IO_DEVICE_ERROR;
 
-    if (Dma->Data != &Ctx->RetainedDma[slot].Data ||
-        Dma->Bdl != &Ctx->RetainedDma[slot].Bdl ||
+    ULONG record = SofDmaRecordIndex(Ctx, slot);
+    if (record >= RTL_NUMBER_OF(Ctx->RetainedDma) ||
+        Dma->Data != &Ctx->RetainedDma[record].Data ||
+        Dma->Bdl != &Ctx->RetainedDma[record].Bdl ||
         !Dma->Data->VirtualAddress || !Dma->Bdl->VirtualAddress ||
         !Dma->Data->Mdl || !Dma->Bdl->Mdl ||
         !Dma->Data->OwnedAdapter || !Dma->Bdl->OwnedAdapter ||
@@ -2375,6 +2378,12 @@ static NTSTATUS SofStopIccmaxDma(PSOF_DEVICE_CONTEXT Ctx, SOF_ICCMAX_DMA *Dma)
         Dma->Published = FALSE;
         if (dmaStatus & SOF_HDA_SD_STS_DMA_ERRORS) status = STATUS_IO_DEVICE_ERROR;
     }
+#ifdef PUJJO_SIMPLIFIED_ROM_BOOT
+    if (Dma->RestorePending &&
+        (!Ctx->HardwarePrepared || !(InterlockedCompareExchange(&Ctx->DmaPublicationState, 0, 0) &
+            (LONG)SOF_DMA_JOURNAL_OPEN)))
+        return STATUS_DEVICE_NOT_READY;
+#endif
     if (Dma->RestorePending && !SofDeviceRemoved(Ctx)) {
         ULONG ppctl = readl(Dma->Ppctl);
         UCHAR ltrp;
@@ -2449,6 +2458,7 @@ static NTSTATUS SofCheckPostDmaRomState(ULONG RomStatus, SOF_FW_BOOT_STATE BootS
 
 /* Device-start and audio teardown serialize access to each reserved slot.
  * Transfer the handles before the stack/stream that allocated them goes away. */
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
 VOID SofRetainDmaPair(PSOF_DEVICE_CONTEXT Ctx, ULONG Slot, PSOF_DMA_BUFFER Data, PSOF_DMA_BUFFER Bdl)
 {
     /* Never overwrite an existing retained owner in a Release build.
@@ -2469,14 +2479,21 @@ VOID SofRetainDmaPair(PSOF_DEVICE_CONTEXT Ctx, ULONG Slot, PSOF_DMA_BUFFER Data,
     RtlZeroMemory(Bdl, sizeof(*Bdl));
 }
 
+#endif
+
 /* Called only in the original D0 interval, before core power-down. Never
  * use a new BAR mapping or touch a descriptor that points at another BDL.
  * Leave the session faulted even after reclaiming the allocations. */
 VOID SofRetryRetainedDma(PSOF_DEVICE_CONTEXT Ctx)
 {
 #ifdef PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT
-    for (ULONG slot = 0; slot < RTL_NUMBER_OF(Ctx->RetainedDma); ++slot) {
-        PSOF_DMA_BUFFER bdl = &Ctx->RetainedDma[slot].Bdl;
+    for (ULONG i = 0; i < RTL_NUMBER_OF(Ctx->RetainedDma); ++i) {
+#ifdef PUJJO_SIMPLIFIED_ROM_BOOT
+        /* ICCMAX owns shared control snapshots as well as a descriptor. */
+        if (i == 0u) continue;
+#endif
+        ULONG slot = SofDmaHardwareSlot(Ctx, i);
+        PSOF_DMA_BUFFER bdl = &Ctx->RetainedDma[i].Bdl;
         if (!bdl->VirtualAddress || !SofDmaDetachLeaseOwned(Ctx, slot)) continue;
         ULONG offset = SOF_HDA_ADSP_LOADER_BASE + slot * SOF_HDA_ADSP_SD_ENTRY_SIZE;
         if (SofDeviceRemoved(Ctx) || !Ctx->Bar0VirtualAddress ||
@@ -2496,9 +2513,9 @@ VOID SofRetryRetainedDma(PSOF_DEVICE_CONTEXT Ctx)
         if (!SofConfirmDmaDetached(Ctx, slot)) continue;
 #ifndef PUJJO_DMIC_ROM_BOOT_CANDIDATE
         bdl->Published = FALSE;
-        Ctx->RetainedDma[slot].Data.Published = FALSE;
+        Ctx->RetainedDma[i].Data.Published = FALSE;
         SofFreeDmaBuffer(Ctx, bdl);
-        SofFreeDmaBuffer(Ctx, &Ctx->RetainedDma[slot].Data);
+        SofFreeDmaBuffer(Ctx, &Ctx->RetainedDma[i].Data);
 #endif
     }
 #else
@@ -2515,6 +2532,82 @@ static BOOLEAN SofPlatformDmaQualified(PSOF_DEVICE_CONTEXT Ctx)
 {
     UNREFERENCED_PARAMETER(Ctx);
     return FALSE;
+}
+#endif
+
+#ifdef PUJJO_SIMPLIFIED_ROM_BOOT
+/* KMDF serializes power and PnP callbacks. The original resource
+ * generation owns all mutable state until verified retirement. */
+NTSTATUS SofFinishRomBoot(PSOF_DEVICE_CONTEXT Ctx, BOOLEAN FirmwareVerified)
+{
+    KIRQL irql;
+    BOOLEAN ipcFaulted = FALSE;
+    NTSTATUS status;
+
+    SofCloseDmaPublicationGate(Ctx);
+    if (Ctx->RomBootShutdownComplete)
+        return STATUS_SUCCESS;
+    BOOLEAN masked = !Ctx->IrqMaskNeeded && !Ctx->IrqArmed;
+    if (!masked)
+        masked = SofIpcDisableInterrupts(Ctx);
+    if (FirmwareVerified) {
+        KeAcquireSpinLock(&Ctx->IpcLock, &irql);
+        ipcFaulted = Ctx->IpcFaulted || Ctx->FwState != SOF_FW_BOOT_COMPLETE ||
+            Ctx->IpcTxBusy;
+        KeReleaseSpinLock(&Ctx->IpcLock, irql);
+    }
+    SofIpcQuiesce(Ctx);
+    if (SofDeviceRemoved(Ctx))
+        return STATUS_DEVICE_REMOVED;
+    if (!masked)
+        return STATUS_DEVICE_NOT_READY;
+
+    /* An invalid staged owner set can contain aliased mappings. Keep it
+     * quarantined and never dereference resources from a revoked generation. */
+    if (Ctx->AudioDmaFaulted || (Ctx->RomIccmax.Data &&
+        !(InterlockedCompareExchange(&Ctx->DmaPublicationState, 0, 0) &
+            (LONG)SOF_DMA_JOURNAL_OPEN)))
+        return STATUS_DEVICE_NOT_READY;
+
+    /* Only the original stream owner may retry detach. An observed
+     * transport error still fails the attempt even if local stop succeeds. */
+    status = SofStopIccmaxDma(Ctx, &Ctx->RomIccmax);
+    if (SofDmaPublishedSlots(Ctx)) {
+        Ctx->BootDmaStopUnconfirmed = TRUE;
+        SofRetryRetainedDma(Ctx);
+    }
+    if (Ctx->DspNeedsPowerDown) {
+        NTSTATUS powerStatus = SofPowerDownDsp(Ctx);
+        if (status == STATUS_SUCCESS) status = powerStatus;
+    }
+
+    /* Even a failed boot can retire a cleanly detached session. Preserve
+     * its first failure for the caller. Local teardown is only a prerequisite. */
+    if (Ctx->RomIccmax.Published || Ctx->RomIccmax.RestorePending ||
+        Ctx->BootDmaStopUnconfirmed || Ctx->AudioDmaFaulted ||
+        SofDmaPublishedSlots(Ctx) || Ctx->DspNeedsPowerDown)
+        return status == STATUS_SUCCESS ? STATUS_DEVICE_NOT_READY : status;
+
+    NTSTATUS retireStatus = SofRestoreBootController(Ctx);
+    if (retireStatus == STATUS_SUCCESS &&
+        (Ctx->RomFlushPositionAwaitingDrain || Ctx->RomDmaAwaitingDrain)) {
+        retireStatus = SofRomFlushHdaPipelines(Ctx);
+        if (retireStatus == STATUS_SUCCESS)
+            retireStatus = SofVerifyBootControllerIdle(Ctx);
+        if (retireStatus == STATUS_SUCCESS)
+            retireStatus = SofRomDrainAndRelease(Ctx);
+    }
+    if (status != STATUS_SUCCESS) return status;
+    if (retireStatus != STATUS_SUCCESS) return retireStatus;
+    if (SofDeviceRemoved(Ctx)) return STATUS_DEVICE_REMOVED;
+    if (Ctx->RomDmaAwaitingDrain || Ctx->RomFlushPositionAwaitingDrain)
+        return STATUS_DEVICE_NOT_READY;
+    if (ipcFaulted) return STATUS_DEVICE_PROTOCOL_ERROR;
+    if (FirmwareVerified) {
+        Ctx->RomBootShutdownComplete = TRUE;
+        SofLogBreadcrumb("[ROM] FW_READY/version IPC and shutdown complete; journal remains dirty. No audio.\n");
+    }
+    return STATUS_SUCCESS;
 }
 #endif
 
@@ -2561,7 +2654,12 @@ SofStartFirmwareBoot(
     SofLogBreadcrumb("[Safety] DMIC candidate: DMA lifetime not qualified; firmware boot blocked.\n");
     return STATUS_NOT_SUPPORTED;
 #else
-    SOF_ICCMAX_DMA iccmax = {0};
+#ifdef PUJJO_SIMPLIFIED_ROM_BOOT
+    SOF_ICCMAX_DMA *iccmax;
+#else
+    SOF_ICCMAX_DMA iccmaxStorage = {0};
+    SOF_ICCMAX_DMA *iccmax = &iccmaxStorage;
+#endif
     PSOF_DMA_BUFFER fwDma = NULL;
     PSOF_DMA_BUFFER bdlDma = NULL;
     SOF_FW_IMAGE_INFO fwInfo = {0};
@@ -2624,6 +2722,10 @@ SofStartFirmwareBoot(
 
     bar4 = (PUCHAR)Ctx->Bar4VirtualAddress;
     bar0 = (PUCHAR)Ctx->Bar0VirtualAddress;
+
+#ifdef PUJJO_SIMPLIFIED_ROM_BOOT
+    iccmax = &Ctx->RomIccmax;
+#endif
 
     /* Only the Pujjo ADL-N controller has a candidate reviewed here. */
     if (Ctx->VendorId != 0x8086 || Ctx->DeviceId != 0x54C8 ||
@@ -2750,13 +2852,13 @@ SofStartFirmwareBoot(
     /* Finish all potentially failing allocations before any mutable MMIO.
      * The firmware and ICCMAX pairs already live in their original slots;
      * the ROM position owner is independent. No DMA address is published. */
-    status = SofAllocateIccmaxDma(Ctx, &iccmax);
+    status = SofAllocateIccmaxDma(Ctx, iccmax);
     if (status != STATUS_SUCCESS) goto stage_failed;
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
     status = SofAllocateRomFlushPosition(Ctx);
     if (status != STATUS_SUCCESS) goto stage_failed;
     positionStaged = TRUE;
-    status = SofValidateRomStagedMappings(Ctx, fwDma, bdlDma, &iccmax);
+    status = SofValidateRomStagedMappings(Ctx, fwDma, bdlDma, iccmax);
     if (status != STATUS_SUCCESS) {
         /* An alias or malformed owner may not be independently releasable.
          * Do not double-unmap/free ambiguous bookkeeping. No MMIO has
@@ -2820,9 +2922,10 @@ SofStartFirmwareBoot(
         bdlDma->PhysicalAddress.LowPart, (ULONG)bdlDma->PhysicalAddress.HighPart);
     if (!NT_SUCCESS(status)) goto boot_failed;
     Ctx->DspNeedsPowerDown = TRUE;
-    status = SofStartIccmaxDma(Ctx, &iccmax);
+    status = SofStartIccmaxDma(Ctx, iccmax);
     if (!NT_SUCCESS(status)) goto boot_failed;
 
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
     /*
      * 1. Power Up DSP Subsystem & Domain Gating on ACE:
      * Step 1a: Power ON DSP Subsystem (MTL_HFDSSCS: SPA bit 16).
@@ -2867,6 +2970,7 @@ SofStartFirmwareBoot(
         SofLogBreadcrumb(bmsg);
     }
 
+#endif
     /* cAVS ROM requires core 0 powered while still stalled and reset
      * before the host publishes PURGE. */
     if (!Ctx->HwDesc->IsAce) {
@@ -2900,6 +3004,7 @@ SofStartFirmwareBoot(
      * On ACE: Set Host CPU IP ownership (OSEL = 0x2) and set SPA bit.
      * On cAVS: Set Core 0 SPA and release Reset/Stall in ADSPCS.
      */
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
     if (Ctx->HwDesc->IsAce) {
         /* ACE: Program owner of IP & shim registers to Host CPU (OSEL = 0x2) */
         SofDspUpdateBits(bar4, MTL_DSP2CXCTL_PRIMARY_CORE,
@@ -2932,7 +3037,9 @@ SofStartFirmwareBoot(
             (SofDspRead32(bar4, MTL_DSP2CXCTL_PRIMARY_CORE) != 0xFFFFFFFF &&
              (SofDspRead32(bar4, MTL_DSP2CXCTL_PRIMARY_CORE) & MTL_DSP2CXCTL_PRIMARY_CORE_CPA_MASK)) ? "SET" : "TIMEOUT");
         SofLogBreadcrumb(bmsg);
-    } else {
+    } else
+#endif
+    {
         /* Match the bundled cAVS reference: leave reset while
          * stalled, then unstall. Check SPA/CPA and reset/stall readback. */
         const ULONG powered = HDA_DSP_ADSPCS_SPA_MASK(1) | HDA_DSP_ADSPCS_CPA_MASK(1);
@@ -3239,7 +3346,7 @@ stop_dma:
         SofFreeDmaBuffer(Ctx, fwDma);
     }
 
-    status = SofStopIccmaxDma(Ctx, &iccmax);
+    status = SofStopIccmaxDma(Ctx, iccmax);
     if (!NT_SUCCESS(status)) goto boot_failed;
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
     /* The version exchange uses the mailbox. This candidate has no
@@ -3331,7 +3438,7 @@ stop_dma:
 stage_failed:
     /* Allocation failed before SofAcquireBootProcessing: no mutable MMIO
      * has occurred. StopIccmax only frees its unpublished pair here. */
-    (VOID)SofStopIccmaxDma(Ctx, &iccmax);
+    (VOID)SofStopIccmaxDma(Ctx, iccmax);
     SofFreeDmaBuffer(Ctx, bdlDma);
     SofFreeDmaBuffer(Ctx, fwDma);
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
@@ -3353,6 +3460,10 @@ boot_failed:
         SofFreeDmaBuffer(Ctx, &Ctx->RomFlushPosition);
 #endif
 dma_unconfirmed:
+#ifdef PUJJO_SIMPLIFIED_ROM_BOOT
+    if (SofFinishRomBoot(Ctx, FALSE) != STATUS_SUCCESS)
+        SofLogBreadcrumb("[ROM] Failed boot cleanup incomplete; exposed owners retained.\n");
+#else
     SofCloseDmaPublicationGate(Ctx);
     /* Do not free owned backing on unconfirmed stop. The HAL mapping and
      * adapter lifetime during PnP loss still need qualification. */
@@ -3361,9 +3472,9 @@ dma_unconfirmed:
     Ctx->IpcFaulted = TRUE;
     KeReleaseSpinLock(&Ctx->IpcLock, oldIrql);
     /* ICCMAX must stop even when the code-loader descriptor was lost. */
-    if (!NT_SUCCESS(SofStopIccmaxDma(Ctx, &iccmax)))
+    if (!NT_SUCCESS(SofStopIccmaxDma(Ctx, iccmax)))
         SofLogBreadcrumb("[Power] ICCMAX rollback could not be confirmed.\n");
-    if (dmaConfigured || iccmax.Published || iccmax.RestorePending ||
+    if (dmaConfigured || iccmax->Published || iccmax->RestorePending ||
         Ctx->BootSpibBitsAdded) {
         Ctx->BootDmaStopUnconfirmed = TRUE;
         /* Both pairs already reside in their original device-owned slots. */
@@ -3392,6 +3503,7 @@ dma_unconfirmed:
             (VOID)SofRomDrainAndRelease(Ctx);
     }
 #endif
+#endif /* PUJJO_SIMPLIFIED_ROM_BOOT */
     return status;
 #endif /* PUJJO_DMIC_ENUMERATION_CANDIDATE */
 #endif /* PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT */

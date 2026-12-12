@@ -24,6 +24,7 @@ shim = r"""
 #include <stdio.h>
 #include <string.h>
 #include "PujjoDmaPlan.h"
+#include "PujjoRomDmaLayout.h"
 typedef uint32_t ULONG;
 typedef int32_t LONG;
 typedef uint64_t ULONGLONG;
@@ -40,6 +41,7 @@ typedef void *PVOID;
 #define STATUS_DEVICE_NOT_READY -2
 #define STATUS_DEVICE_CONFIGURATION_ERROR -3
 #define FIELD_OFFSET(t,f) offsetof(t,f)
+#define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
 #define RtlZeroMemory(p,n) memset(p,0,n)
 #define UNREFERENCED_PARAMETER(p) ((void)(p))
 typedef struct { ULONG Size; void (*FreeCommonBuffer)(void); } DMA_OPERATIONS;
@@ -65,7 +67,7 @@ typedef struct {
     BOOLEAN HdaDma64Bit, removed, valid, open;
     ULONG active, RomOwnedDmaCount;
     PDMA_ADAPTER RomOwnedDmaAdapter;
-    PAIR RetainedDma[30];
+    PAIR RetainedDma[SOF_RETAINED_DMA_RECORDS];
     SOF_DMA_BUFFER RomFlushPosition;
 } SOF_DEVICE_CONTEXT, *PSOF_DEVICE_CONTEXT;
 static int irql, held, calls, freed, unmapped, releases, fail_free;
@@ -116,8 +118,8 @@ static void reset(PSOF_DEVICE_CONTEXT c) {
     c->HdaDma64Bit=TRUE;
     init_owner(&c->RetainedDma[0].Bdl,1);
     init_owner(&c->RetainedDma[0].Data,2);
-    init_owner(&c->RetainedDma[7].Bdl,3);
-    init_owner(&c->RetainedDma[7].Data,4);
+    init_owner(&c->RetainedDma[SofDmaRecordIndex(c, 7)].Bdl,3);
+    init_owner(&c->RetainedDma[SofDmaRecordIndex(c, 7)].Data,4);
     init_owner(&c->RomFlushPosition,5);
     irql=held=calls=freed=unmapped=releases=fail_free=0;
 }
@@ -195,28 +197,30 @@ int main(void) {
     reset(&c); c.RomOwnedDmaCount=6;
     assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_CONFIGURATION_ERROR);
     unchanged(&c); assert(!calls);
-    reset(&c); c.RetainedDma[7].Data.OwnedAdapter=(PDMA_ADAPTER)(uintptr_t)1;
+    reset(&c); c.RetainedDma[SofDmaRecordIndex(&c, 7)].Data.OwnedAdapter=(PDMA_ADAPTER)(uintptr_t)1;
     assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_CONFIGURATION_ERROR);
     unchanged(&c); assert(calls==1 && releases==1);
-    reset(&c); c.RetainedDma[7].Data.Mdl=NULL;
+    reset(&c); c.RetainedDma[SofDmaRecordIndex(&c, 7)].Data.Mdl=NULL;
     assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_CONFIGURATION_ERROR);
     unchanged(&c); assert(!calls);
-    reset(&c); c.RetainedDma[7].Data.PhysicalAddress=c.RetainedDma[0].Data.PhysicalAddress;
+    reset(&c); c.RetainedDma[SofDmaRecordIndex(&c, 7)].Data.PhysicalAddress=c.RetainedDma[0].Data.PhysicalAddress;
     assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_CONFIGURATION_ERROR);
     unchanged(&c); assert(!calls);
-    reset(&c); c.RetainedDma[7].Data.Mdl=c.RetainedDma[0].Data.Mdl;
+    reset(&c); c.RetainedDma[SofDmaRecordIndex(&c, 7)].Data.Mdl=c.RetainedDma[0].Data.Mdl;
     assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_CONFIGURATION_ERROR);
     unchanged(&c); assert(!calls);
-    reset(&c); c.RetainedDma[7].Data.VirtualAddress=c.RetainedDma[0].Data.VirtualAddress;
+    reset(&c); c.RetainedDma[SofDmaRecordIndex(&c, 7)].Data.VirtualAddress=c.RetainedDma[0].Data.VirtualAddress;
     assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_CONFIGURATION_ERROR);
     unchanged(&c); assert(!calls);
-    reset(&c); c.RetainedDma[7].Data.OwnedMappedBytes=128;
+    reset(&c); c.RetainedDma[SofDmaRecordIndex(&c, 7)].Data.OwnedMappedBytes=128;
     assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_CONFIGURATION_ERROR);
     unchanged(&c); assert(!calls);
     reset(&c); c.RomDmaAwaitingDrain|=2;
     assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_CONFIGURATION_ERROR && !calls);
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
     reset(&c); c.RetainedDma[1].Bdl.Published=1;
     assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_CONFIGURATION_ERROR && !calls);
+#endif
     reset(&c); c.NumCaptureStreams=30;
     assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_NOT_READY && !calls);
     reset(&c); c.RomFlushPositionAwaitingDrain=FALSE;
@@ -236,9 +240,9 @@ int main(void) {
     reset(&c); fail_free=4;
     assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_NOT_READY);
     assert(freed==3 && calls==1 && releases==1 && c.RomDmaAwaitingDrain==(1u<<7));
-    assert(c.RetainedDma[7].Data.Published && c.RomFlushPositionAwaitingDrain);
+    assert(c.RetainedDma[SofDmaRecordIndex(&c, 7)].Data.Published && c.RomFlushPositionAwaitingDrain);
     assert(SofRomDrainAndRelease(&c)==STATUS_DEVICE_NOT_READY && calls==1);
-    reset(&c); memset(&c.RetainedDma[7],0,sizeof(PAIR)); c.RomDmaAwaitingDrain=1; c.RomOwnedDmaCount=3;
+    reset(&c); memset(&c.RetainedDma[SofDmaRecordIndex(&c, 7)],0,sizeof(PAIR)); c.RomDmaAwaitingDrain=1; c.RomOwnedDmaCount=3;
     assert(SofRomDrainAndRelease(&c)==STATUS_SUCCESS && freed==3 && releases==1);
     reset(&c); memset(c.RetainedDma,0,sizeof(c.RetainedDma)); c.RomDmaAwaitingDrain=0; c.RomOwnedDmaCount=1;
     assert(SofRomDrainAndRelease(&c)==STATUS_SUCCESS && freed==1 && releases==1);
@@ -250,16 +254,18 @@ int main(void) {
 }
 """
 # The mock only exists in this generated host translation unit.
-for mock in (False, True):
-    with tempfile.TemporaryDirectory(prefix="pujjo_rom_release_") as tmp:
-        path = Path(tmp)
-        test = path / "test.c"
-        test.write_text(shim + (source[:provider_start] + provider + source[provider_end:] if mock else source) + cases)
-        exe = path / ("test.exe" if os.name == "nt" else "test")
-        cmd = shlex.split(os.environ.get("CC", "cc")) + [
-            "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic",
-            *shlex.split(os.environ.get("CFLAGS", "")),
-            * (["-DTEST_PROVIDER"] if mock else []),
-            "-I"+str(driver), str(test), str(driver/"PujjoDmaPlan.c"), "-o", str(exe)]
-        subprocess.run(cmd, check=True)
-        subprocess.run([str(exe)], check=True)
+for compact in (False, True):
+    for mock in (False, True):
+        with tempfile.TemporaryDirectory(prefix="pujjo_rom_release_") as tmp:
+            path = Path(tmp)
+            test = path / "test.c"
+            test.write_text(shim + (source[:provider_start] + provider + source[provider_end:] if mock else source) + cases)
+            exe = path / ("test.exe" if os.name == "nt" else "test")
+            cmd = shlex.split(os.environ.get("CC", "cc")) + [
+                "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic",
+                *shlex.split(os.environ.get("CFLAGS", "")),
+                *(["-DTEST_PROVIDER"] if mock else []),
+                *(["-DPUJJO_SIMPLIFIED_ROM_BOOT"] if compact else []),
+                "-I"+str(driver), str(test), str(driver/"PujjoDmaPlan.c"), "-o", str(exe)]
+            subprocess.run(cmd, check=True)
+            subprocess.run([str(exe)], check=True)

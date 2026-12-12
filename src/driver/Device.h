@@ -20,6 +20,7 @@
 #include <hdaudio.h>
 #include "UsbOffload.h"
 #include "Loader.h"
+#include "PujjoRomDmaLayout.h"
 #include "PujjoAudioBus.h"
 #else
 #include <windows.h>
@@ -284,7 +285,10 @@ typedef struct _SOF_DEVICE_CONTEXT {
     struct {
         SOF_DMA_BUFFER Data;
         SOF_DMA_BUFFER Bdl;
-    } RetainedDma[30];
+    } RetainedDma[SOF_RETAINED_DMA_RECORDS];
+#ifdef PUJJO_SIMPLIFIED_ROM_BOOT
+    SOF_ICCMAX_DMA RomIccmax;
+#endif
     SOF_DMA_BUFFER RomFlushPosition; /* Independent noncached position/flush target. */
 #endif
     ULONG               StreamDescriptorMask;

@@ -52,7 +52,7 @@ assert "SOF_FW_BOOT_READY_RECEIVED" not in transfer
 
 # Require a fresh BAR4 ROM read after both DMA channels have stopped and
 # before a previously-seen FW_READY can be accepted.
-post_dma = boot.split("status = SofStopIccmaxDma(Ctx, &iccmax);", 1)[1].split(
+post_dma = boot.split("status = SofStopIccmaxDma(Ctx, iccmax);", 1)[1].split(
     "KeWaitForSingleObject", 1)[0]
 assert post_dma.index("statusReg = SofDspRead32(bar4, Ctx->HwDesc->RomStatusReg);") < (
     post_dma.index("SofCheckPostDmaRomState(statusReg, bootState)"))

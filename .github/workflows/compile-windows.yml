@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, pujjo-v27]
 permissions:
   contents: read
 jobs:
@@ -155,6 +155,61 @@ jobs:
               }
             }
           }
+      - name: Check out V27 size baseline
+        uses: actions/checkout@v4
+        with:
+          ref: c67f2f0e7b5e6b8ca653e27c73eaf26210580d7c
+          path: .v27-size-baseline
+          persist-credentials: false
+      - name: Build compile-only ROM target and measure against V27
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $roots = @{
+            baseline = Join-Path $env:RUNNER_TEMP 'v27-size-baseline'
+            simplified = Join-Path $env:RUNNER_TEMP 'v27-rom-simplified'
+          }
+          $logRoot = (Resolve-Path build-logs).Path
+          $buildOptions = @('/t:Rebuild', '/p:Configuration=${{ matrix.configuration }}', '/p:Platform=x64',
+                            '/p:TargetPlatformVersion=10.0.26100.0', '/p:WindowsTargetPlatformVersion=10.0.26100.0', '/v:minimal')
+          $baselineSource = (Resolve-Path .v27-size-baseline).Path
+          Push-Location $baselineSource
+          try {
+            $env:CL = '/DPUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT /DPUJJO_EXPLICIT_IPC4_FIRMWARE_REVIEWED /DPUJJO_DMIC_ENUMERATION_CANDIDATE /DPUJJO_DMIC_ROM_BOOT_CANDIDATE'
+            msbuild sof_dsp.vcxproj @buildOptions "/p:SolutionDir=$($roots.baseline)/" "/p:OutDir=$($roots.baseline)/bin/" /fl "/flp:LogFile=$logRoot/v27-size-baseline.log;Verbosity=normal"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item Env:CL -ErrorAction SilentlyContinue
+            Pop-Location
+          }
+          msbuild pujjo_rom_boot.vcxproj @buildOptions "/p:SolutionDir=$($roots.simplified)/" "/p:OutDir=$($roots.simplified)/bin/" /fl "/flp:LogFile=$logRoot/v27-rom-simplified.log;Verbosity=normal"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $objects = @(Get-ChildItem "$($roots.simplified)/obj" -Filter '*.obj' -Recurse)
+          if ($objects.Count -ne 9) { throw "Expected nine ROM translation units, got $($objects.Count)" }
+          if (Get-ChildItem $roots.simplified -Recurse -File | Where-Object Extension -in '.inf','.cat') {
+            throw 'Compile-only ROM target must have no INF or CAT'
+          }
+          function Measure-Driver([string]$SourceRoot, [string[]]$Projects, [string]$Binary) {
+            $files = foreach ($project in $Projects) {
+              [xml]$xml = Get-Content -Raw (Join-Path $SourceRoot $project)
+              foreach ($node in $xml.SelectNodes("//*[local-name()='ClCompile' and @Include]")) {
+                Join-Path $SourceRoot $node.Include
+              }
+            }
+            $lines = 0
+            foreach ($file in $files) { $lines += [System.IO.File]::ReadAllLines($file).Length }
+            @{
+              translations = @($files).Count
+              sourceLines = $lines
+              binaryBytes = (Get-Item $Binary).Length
+              sha256 = (Get-FileHash $Binary -Algorithm SHA256).Hash
+            }
+          }
+          @{
+            configuration = '${{ matrix.configuration }}'
+            baseline = (Measure-Driver $baselineSource @('sof_dsp.vcxproj', 'sof_core.vcxproj') "$($roots.baseline)/bin/sof_dsp.sys")
+            simplified = (Measure-Driver (Get-Location).Path @('pujjo_rom_boot.vcxproj') "$($roots.simplified)/bin/pujjo_rom_boot.sys")
+          } | ConvertTo-Json | Tee-Object -FilePath build-logs/v27-rom-size.json
       - name: Verify all expected unsigned development products
         shell: pwsh
         run: |

@@ -140,6 +140,20 @@ typedef struct _SOF_DMA_BUFFER {
 } SOF_DMA_BUFFER, *PSOF_DMA_BUFFER;
 
 #ifdef _KERNEL_MODE
+typedef struct _SOF_ICCMAX_DMA {
+    PSOF_DMA_BUFFER Data;
+    PSOF_DMA_BUFFER Bdl;
+    PUCHAR Registers;
+    PUCHAR Ppctl;
+    PUCHAR Ltrp;
+    UCHAR OriginalGuardband;
+    BOOLEAN OriginalDecoupled;
+    BOOLEAN RestorePending;
+    BOOLEAN Published;
+} SOF_ICCMAX_DMA;
+#endif
+
+#ifdef _KERNEL_MODE
 #define SOF_DMA_SLOT_MASK 0x3fffffffu
 #define SOF_DMA_JOURNAL_OPEN 0x40000000u
 #define SOF_DMA_JOURNAL_CLOSED 0x80000000u
@@ -315,6 +329,9 @@ NTSTATUS SofRestoreBootController(_In_ PSOF_DEVICE_CONTEXT Ctx);
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
 NTSTATUS SofVerifyBootControllerIdle(_In_ PSOF_DEVICE_CONTEXT Ctx);
 NTSTATUS SofRomFlushHdaPipelines(_In_ PSOF_DEVICE_CONTEXT Ctx);
+#ifdef PUJJO_SIMPLIFIED_ROM_BOOT
+NTSTATUS SofFinishRomBoot(PSOF_DEVICE_CONTEXT Ctx, BOOLEAN FirmwareVerified);
+#endif
 NTSTATUS SofRomDrainAndRelease(_In_ PSOF_DEVICE_CONTEXT Ctx);
 #endif
 #ifdef PUJJO_DMIC_ROM_PREFLIGHT
