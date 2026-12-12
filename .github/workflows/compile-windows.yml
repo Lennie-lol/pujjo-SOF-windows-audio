@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, pujjo-v27]
+    branches: [main, pujjo-v27, pujjo-v27-simplified]
 permissions:
   contents: read
 jobs:
@@ -224,6 +224,47 @@ jobs:
             }
           }
           'NOT INSTALLABLE - NOT HARDWARE VERIFIED. Unsigned compile-only development products.' | Set-Content "$output/NOT-INSTALLABLE.txt"
+      - name: Build isolated CoolStar ADSP discovery child
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $logRoot = (Resolve-Path build-logs).Path
+          $review = "$env:RUNNER_TEMP/pujjo-adsp-discovery"
+          msbuild pujjo_adsp_discovery.vcxproj /t:Rebuild /p:Configuration=${{ matrix.configuration }} /p:Platform=x64 "/p:OutDir=$review/" /p:TargetPlatformVersion=10.0.26100.0 /p:WindowsTargetPlatformVersion=10.0.26100.0 /v:minimal /fl "/flp:LogFile=$logRoot/adsp-discovery.log;Verbosity=normal"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $driver = Get-Item "$review/pujjo_adsp_discovery.sys"
+          [pscustomobject]@{ configuration = '${{ matrix.configuration }}'; bytes = $driver.Length; sha256 = (Get-FileHash $driver.FullName).Hash; revision = '${{ github.event.pull_request.head.sha || github.sha }}' } |
+            ConvertTo-Json | Tee-Object -FilePath "$logRoot/adsp-discovery-size.json"
+      - name: Validate CoolStar ADSP discovery INF
+        if: matrix.configuration == 'Release'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kitRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10'
+          $tool = @(
+            (Join-Path $kitRoot 'Tools\10.0.26100.0\x64\InfVerif.exe')
+            (Join-Path $kitRoot 'bin\10.0.26100.0\x64\InfVerif.exe')
+          ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (!$tool) { throw 'Missing InfVerif from WDK 10.0.26100.0' }
+          $review = "$env:RUNNER_TEMP/pujjo-adsp-discovery"
+          $inf = Join-Path $review 'pujjo_adsp_discovery.inf'
+          Copy-Item packaging/diagnostics/pujjo_adsp_discovery.inx $inf
+          & $tool /w /v $inf
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item src/driver/adsp/LICENSE-CoolStar.txt $review
+          Copy-Item build-logs/adsp-discovery-size.json $review
+          'Unsigned child diagnostic for review only. No catalog, firmware, or boot capability.' | Set-Content "$review/REVIEW-ONLY.txt"
+      - name: Upload unsigned CoolStar ADSP discovery review files
+        if: matrix.configuration == 'Release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pujjo-ADSP-Discovery-UNSIGNED-REVIEW
+          path: |
+            ${{ runner.temp }}/pujjo-adsp-discovery/pujjo_adsp_discovery.sys
+            ${{ runner.temp }}/pujjo-adsp-discovery/pujjo_adsp_discovery.inf
+            ${{ runner.temp }}/pujjo-adsp-discovery/*.txt
+            ${{ runner.temp }}/pujjo-adsp-discovery/adsp-discovery-size.json
+          if-no-files-found: error
       - name: Validate PortCls endpoint INF without staging it
         if: matrix.configuration == 'Release'
         shell: pwsh

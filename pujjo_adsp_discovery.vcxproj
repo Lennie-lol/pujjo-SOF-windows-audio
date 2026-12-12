@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+ <ItemGroup Label="ProjectConfigurations">
+  <ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+ </ItemGroup>
+ <PropertyGroup Label="Globals"><ProjectGuid>{159E278D-D0B8-4BB0-AB4C-9C267BB77924}</ProjectGuid><Keyword>Win32Proj</Keyword><RootNamespace>pujjo_adsp_discovery</RootNamespace><WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion></PropertyGroup>
+ <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+ <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration"><ConfigurationType>Driver</ConfigurationType><UseDebugLibraries>true</UseDebugLibraries><PlatformToolset>WindowsKernelModeDriver10.0</PlatformToolset><DriverType>KMDF</DriverType><KMDF_VERSION_MAJOR>1</KMDF_VERSION_MAJOR><KMDF_VERSION_MINOR>33</KMDF_VERSION_MINOR><DriverTargetPlatform>Desktop</DriverTargetPlatform></PropertyGroup>
+ <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration"><ConfigurationType>Driver</ConfigurationType><UseDebugLibraries>false</UseDebugLibraries><PlatformToolset>WindowsKernelModeDriver10.0</PlatformToolset><DriverType>KMDF</DriverType><KMDF_VERSION_MAJOR>1</KMDF_VERSION_MAJOR><KMDF_VERSION_MINOR>33</KMDF_VERSION_MINOR><DriverTargetPlatform>Desktop</DriverTargetPlatform></PropertyGroup>
+ <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+ <PropertyGroup><OutDir>$(ProjectDir)bin\$(Platform)\$(Configuration)\</OutDir><IntDir>$(ProjectDir)obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir><TargetName>pujjo_adsp_discovery</TargetName><TargetExt>.sys</TargetExt></PropertyGroup>
+ <ItemDefinitionGroup>
+  <ClCompile><AdditionalOptions>/kernel %(AdditionalOptions)</AdditionalOptions><WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError><SDLCheck>true</SDLCheck><BufferSecurityCheck>true</BufferSecurityCheck><PreprocessorDefinitions>_AMD64_;AMD64;PUJJO_DSP_BOOT_DIAGNOSTIC;%(PreprocessorDefinitions)</PreprocessorDefinitions><AdditionalIncludeDirectories>$(ProjectDir)src\driver;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>
+  <Link><AdditionalDependencies>Aux_Klib.lib;%(AdditionalDependencies)</AdditionalDependencies><GenerateDebugInformation>true</GenerateDebugInformation></Link>
+ </ItemDefinitionGroup>
+ <ItemGroup><ClCompile Include="src\driver\adsp\PujjoAdspDiscovery.c" /><ClCompile Include="src\driver\PujjoBoardGuard.c" /><ClCompile Include="src\driver\PujjoBoardId.c" /></ItemGroup>
+
+ <!-- Compile-only prototypes: no signing certificate or installable package. -->
+ <PropertyGroup><SignMode>Off</SignMode></PropertyGroup>
+ <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
