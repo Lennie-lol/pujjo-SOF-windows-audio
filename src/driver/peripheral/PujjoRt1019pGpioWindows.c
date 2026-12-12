@@ -133,7 +133,7 @@ NTSTATUS Pj1019GpioClose(PJ1019_GPIO_WINDOWS *gpio)
     return status;
 }
 
-VOID Pj1019GpioMarkRemoved(PJ1019_GPIO_WINDOWS *gpio)
+void Pj1019GpioMarkRemoved(PJ1019_GPIO_WINDOWS *gpio)
 {
     PAGED_CODE();
     if (!gpio || !gpio->Lock) return;

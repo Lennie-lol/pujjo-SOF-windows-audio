@@ -48,7 +48,7 @@ NTSTATUS Pj1019GpioOpen(WDFDEVICE device, ULONG idLow, ULONG idHigh,
 NTSTATUS Pj1019GpioClose(PJ1019_GPIO_WINDOWS *gpio);
 /* Terminal invalidation: never touch GPIO after surprise removal. */
 _IRQL_requires_(PASSIVE_LEVEL)
-VOID Pj1019GpioMarkRemoved(PJ1019_GPIO_WINDOWS *gpio);
+void Pj1019GpioMarkRemoved(PJ1019_GPIO_WINDOWS *gpio);
 /* The DSP owner holds mute before calling StartMuted or Shutdown. Only
  * StartMuted may assert SDB. Shutdown also works after a latched fault. */
 NTSTATUS Pj1019GpioStartMuted(PJ1019_GPIO_WINDOWS *gpio, const PJ1019_RUNTIME_PROFILE *profile);
