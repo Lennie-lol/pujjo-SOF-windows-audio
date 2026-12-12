@@ -634,6 +634,7 @@ SofEvtDevicePrepareHardware(
     status = SofDiscoverHdaCaps(ctx);
     if (!NT_SUCCESS(status)) goto PreparationFailed;
 
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
     /* Controller status is observed without CRST writes. Wake-status
      * bits do not identify either ACPI peripheral on this board. */
     if (ctx->Bar0Length < SOF_HDA_REG_ICS + sizeof(USHORT)) {
@@ -642,6 +643,8 @@ SofEvtDevicePrepareHardware(
     }
     if (readw((PUCHAR)ctx->Bar0VirtualAddress + SOF_HDA_REG_ICS) & SOF_HDA_ICS_ICB)
         SofLogBreadcrumb("[HDA] ICB busy during read-only discovery\n");
+
+#endif
 
     {
         ULONG romSts = (ctx->Bar4VirtualAddress && ctx->HwDesc) ? SofReadRomStatus(ctx) : 0;
