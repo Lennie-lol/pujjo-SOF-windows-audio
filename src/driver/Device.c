@@ -60,6 +60,10 @@ NTSYSAPI NTSTATUS NTAPI ZwFlushKey(_In_ HANDLE KeyHandle);
 #error ROM boot candidate is compile-only and must not include any audio activation
 #endif
 
+#if defined(PUJJO_SIMPLIFIED_ROM_BOOT) && !defined(PUJJO_DMIC_ROM_BOOT_CANDIDATE)
+#error The dedicated ROM target requires the guarded compile-only ROM candidate
+#endif
+
 #if defined(PUJJO_DMIC_ROM_PREFLIGHT) && (!defined(PUJJO_DSP_BOOT_DIAGNOSTIC) || \
     defined(PUJJO_DMIC_DMA_PREFLIGHT) || defined(PUJJO_DMIC_DETECTION_TEST))
 #error ROM readiness preflight is strictly read-only and cannot allocate DMA or publish a child

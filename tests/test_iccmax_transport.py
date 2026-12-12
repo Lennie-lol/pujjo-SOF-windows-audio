@@ -121,7 +121,7 @@ typedef struct { PUCHAR Bar0VirtualAddress; ULONG Bar0Length, NumCaptureStreams,
     SOF_DMA_BUFFER RomFlushPosition;
     void *RomOwnedDmaAdapter; ULONG RomOwnedDmaCount;
     volatile int32_t DmaPublicationState, RomDmaAwaitingDrain;
-    struct { SOF_DMA_BUFFER Data,Bdl; } RetainedDma[30];
+    struct { SOF_DMA_BUFFER Data,Bdl; } RetainedDma[SOF_RETAINED_DMA_RECORDS];
     PUCHAR Bar4VirtualAddress; ULONG Bar4Length;
 } CTX, *PSOF_DEVICE_CONTEXT;
 static int SofDeviceRemoved(CTX *c) { return c->Removed; }
@@ -399,7 +399,15 @@ int main(void) {
             drop=NULL;
             if (failure==2) SofInvalidateDmaPublicationGate(&session);
         }
+#ifdef PUJJO_SIMPLIFIED_ROM_BOOT
+        /* The generic descriptor retry cannot take over ICCMAX, which
+           still needs the original PPCTL/LTRP restore snapshots. */
         SofRetryRetainedDma(&session);
+        assert(SofDmaPublishedSlots(&session)==(failure!=0));
+        if (failure==1) assert(SofStopIccmaxDma(&session,&d)==STATUS_SUCCESS);
+#else
+        SofRetryRetainedDma(&session);
+#endif
         assert(SofDmaPublishedSlots(&session)==(failure==2));
         assert(d.Data == &session.RetainedDma[0].Data &&
                d.Bdl == &session.RetainedDma[0].Bdl && !frees);
@@ -745,7 +753,8 @@ with tempfile.TemporaryDirectory() as temp:
     acquire = acquire[:begin] + acquire[end:]
     retained = loader[loader.index("#ifndef PUJJO_SIMPLIFIED_ROM_BOOT\nVOID SofRetainDmaPair("):loader.index("#if defined(PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT) && !defined(PUJJO_DSP_BOOT_DIAGNOSTIC)", loader.index("VOID SofRetryRetainedDma("))]
     src.write_text(shim + ledger + restore + acquire + pre_run + "\n" + loader_setup + "\n" + owner_type + functions + retained + cases)
-    for defines in ([], ["-DPUJJO_DMIC_ROM_BOOT_CANDIDATE"]):
+    for defines in ([], ["-DPUJJO_DMIC_ROM_BOOT_CANDIDATE"],
+                    ["-DPUJJO_DMIC_ROM_BOOT_CANDIDATE", "-DPUJJO_SIMPLIFIED_ROM_BOOT"]):
         subprocess.run([os.environ.get("CC", "cc"), *defines, "-std=c11", "-Wall", "-Wextra",
                     "-Werror", *shlex.split(os.environ.get("CFLAGS", "")),
                     "-I", str(driver), str(src), str(driver / "PujjoDmaPlan.c"),

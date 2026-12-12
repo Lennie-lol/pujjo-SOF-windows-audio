@@ -618,6 +618,7 @@ NTSTATUS SofAllocateOwnedDmaBuffer(PSOF_DEVICE_CONTEXT Ctx, ULONG Size,
     return STATUS_SUCCESS;
 }
 
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
 /**
  * @brief Allocates a physically contiguous or IOMMU-mapped DMA buffer for bus mastering.
  *
@@ -684,6 +685,7 @@ SofAllocateDmaBuffer(
     return STATUS_SUCCESS;
 }
 
+#endif
 /**
  * @brief Releases memory associated with a SOF_DMA_BUFFER structure.
  *
@@ -2564,8 +2566,10 @@ NTSTATUS SofFinishRomBoot(PSOF_DEVICE_CONTEXT Ctx, BOOLEAN FirmwareVerified)
 
     /* An invalid staged owner set can contain aliased mappings. Keep it
      * quarantined and never dereference resources from a revoked generation. */
-    if (Ctx->AudioDmaFaulted || (Ctx->RomIccmax.Data &&
-        !(InterlockedCompareExchange(&Ctx->DmaPublicationState, 0, 0) &
+    if (Ctx->AudioDmaFaulted ||
+        ((Ctx->RomIccmax.Data || Ctx->RomDmaAwaitingDrain ||
+          Ctx->RomFlushPositionAwaitingDrain || Ctx->DspNeedsPowerDown) &&
+         !(InterlockedCompareExchange(&Ctx->DmaPublicationState, 0, 0) &
             (LONG)SOF_DMA_JOURNAL_OPEN)))
         return STATUS_DEVICE_NOT_READY;
 

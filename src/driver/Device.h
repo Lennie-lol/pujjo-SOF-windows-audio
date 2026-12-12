@@ -17,11 +17,13 @@
 #include <ntddk.h>
 #include <wdf.h>
 #include <ntstrsafe.h>
-#include <hdaudio.h>
-#include "UsbOffload.h"
 #include "Loader.h"
 #include "PujjoRomDmaLayout.h"
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
+#include <hdaudio.h>
+#include "UsbOffload.h"
 #include "PujjoAudioBus.h"
+#endif
 #else
 #include <windows.h>
 typedef UCHAR KIRQL;
@@ -42,11 +44,13 @@ typedef struct _HDAUDIO_CONVERTER_FORMAT { USHORT ConverterFormat; } HDAUDIO_CON
 #endif
 #include <sof/sof_osal.h>
 #include "PciIds.h"
-#include "PujjoFirmwareCatalog.h"
 #include "Hw.h"
 #include "Ipc.h"
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
+#include "PujjoFirmwareCatalog.h"
 #include "Nhlt.h"
 #include "Topo.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -102,6 +106,7 @@ typedef enum _SOF_FW_BOOT_STATE {
     SOF_FW_BOOT_COMPLETE
 } SOF_FW_BOOT_STATE;
 
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
 /** @brief Maximum number of legacy HDA link DMA stream engines supported. */
 #define SOF_HDA_MAX_ENGINES             4
 
@@ -156,6 +161,7 @@ typedef struct _SOF_HDA_DMA_ENGINE {
     HDAUDIO_CONVERTER_FORMAT    ConverterFormat;
 } SOF_HDA_DMA_ENGINE, *PSOF_HDA_DMA_ENGINE;
 
+#endif
 /**
  * @struct _SOF_DEVICE_CONTEXT
  * @brief Primary per-device context structure for each SOF Audio DSP instance.
@@ -171,12 +177,14 @@ typedef struct _SOF_DEVICE_CONTEXT {
     /** @brief WDF framework interrupt object handle. */
     WDFINTERRUPT        WdfInterrupt;
 
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
     /** @brief WDF framework DMA enabler handle for scatter/gather mapping. */
     pj_firmware_module CopierModule;
     pj_firmware_module GainModule;
     pj_firmware_profile CopierProfile;
     pj_firmware_profile GainProfile;
     WDFDMAENABLER       DmaEnabler;
+#endif
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
     PDMA_ADAPTER        RomOwnedDmaAdapter; /* One explicit IoGetDmaAdapter reference. */
     ULONG               RomOwnedDmaCount; /* Live MDL maps; serialized ROM lifecycle. */
@@ -291,6 +299,7 @@ typedef struct _SOF_DEVICE_CONTEXT {
 #endif
     SOF_DMA_BUFFER RomFlushPosition; /* Independent noncached position/flush target. */
 #endif
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
     ULONG               StreamDescriptorMask;
     ULONG               StreamTagMask[2];
     /** @brief Current power state (PowerDeviceD0, PowerDeviceD3, etc.). */
@@ -370,17 +379,19 @@ typedef struct _SOF_DEVICE_CONTEXT {
     PUJJO_AUDIO_FORMAT  AudioFormat;
     BOOLEAN             AudioOnline;
     BOOLEAN             AudioPositionEnabled;
-    BOOLEAN             AudioDmaFaulted;
 #ifdef PUJJO_ENABLE_EXPERIMENTAL_ANALOG
     struct _PUJJO_ANALOG_LEASE *AnalogLease;
     BOOLEAN             AnalogClosed;
     ULONG               AnalogPublished;
 #endif
 #endif
+#endif
 #ifdef _KERNEL_MODE
+    BOOLEAN             AudioDmaFaulted; /* An owned DMA record failed validation. */
     BOOLEAN             IpcRundownClosed; /* PnP callbacks serialize closure. */
     EX_RUNDOWN_REF      IpcRundown;
 #endif
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
     /** @brief Delayed passive WDF timer to confirm healthy boot and reset watchdog. */
     WDFTIMER            WatchdogHealthTimer;
 
@@ -441,6 +452,7 @@ typedef struct _SOF_DEVICE_CONTEXT {
     ULONG                       FwLogSlotOffset[4];
     /** @brief TRUE if FW logging has been initialized. */
     BOOLEAN                     FwLogInitialized;
+#endif
 
 } SOF_DEVICE_CONTEXT, *PSOF_DEVICE_CONTEXT;
 

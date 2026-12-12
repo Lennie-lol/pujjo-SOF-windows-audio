@@ -653,8 +653,8 @@ SofEvtDeviceAdd(
 #ifndef PUJJO_SIMPLIFIED_ROM_BOOT
     KeInitializeMutex(&deviceContext->AudioMutex, 0);
     KeInitializeSpinLock(&deviceContext->AudioPositionLock);
-#endif
     deviceContext->CurrentPowerState = PowerDeviceD3;
+#endif
 
 #ifdef PUJJO_DSP_BOOT_DIAGNOSTIC
     /* Read-only one-shot resource discovery only. DMA common buffers are
