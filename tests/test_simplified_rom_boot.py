@@ -24,6 +24,15 @@ loader = (driver / "Loader.c").read_text()
 coordinator = "NTSTATUS SofFinishRomBoot(" + loader.split("NTSTATUS SofFinishRomBoot(", 1)[1].split("\n}", 1)[0] + "\n}\n"
 assert "return FALSE;" in loader.split("static BOOLEAN SofPlatformDmaQualified(", 1)[1].split("\n}", 1)[0]
 assert "return STATUS_NOT_SUPPORTED;" in loader.split("static NTSTATUS SofAcquirePlatformRomDrainLease(", 1)[1].split("\n}", 1)[0]
+boot = loader.split("NTSTATUS\nSofStartFirmwareBoot(", 1)[1]
+assert (boot.index("if (!SofPlatformDmaQualified(Ctx))")
+        < boot.index("SofBeginDmaJournal(Ctx)")
+        < boot.index("SofPrepareRomDmaAdapter(Ctx)")
+        < boot.index("SofAllocateOwnedDmaBuffer(Ctx"))
+stage_failure = boot.split("stage_failed:", 1)[1].split("boot_failed:", 1)[0]
+assert (stage_failure.index("SofFreeDmaBuffer")
+        < stage_failure.index("SofCloseDmaPublicationGate")
+        < stage_failure.index("SofReleaseRomDmaAdapter"))
 entry = (driver / "Driver.c").read_text().split("\nDriverEntry(", 1)[1].split("#else", 1)[0]
 assert "return STATUS_NOT_SUPPORTED;" in entry
 
@@ -88,6 +97,10 @@ static int SofRomDrainAndRelease(CTX *c) {
     if (!status) c->RomDmaAwaitingDrain = c->RomFlushPositionAwaitingDrain = 0;
     return status;
 }
+static int SofReleaseRomDmaAdapter(CTX *c) {
+    assert(!c->RomDmaAwaitingDrain && !c->RomFlushPositionAwaitingDrain && !c->slots);
+    return step('U');
+}
 static void SofLogBreadcrumb(const char *msg) { (void)msg; step('L'); }
 """
 cases = r"""
@@ -107,7 +120,7 @@ int main(void) {
     assert(pj_rom_dma_record(7, 3) == 2 && pj_rom_dma_record(30, 30) == 2);
     CTX c = session();
     assert(SofFinishRomBoot(&c, TRUE) == 0 && c.RomBootShutdownComplete);
-    assert(!strcmp(calls, "CIQSPRFADL"));
+    assert(!strcmp(calls, "CIQSPRFADUL"));
     used = 0;
     assert(SofFinishRomBoot(&c, FALSE) == 0 && !strcmp(calls, "C"));
     c = session(); c.removed = 1;
@@ -123,8 +136,13 @@ int main(void) {
     c = session(); fail_at = 'D';
     assert(SofFinishRomBoot(&c, TRUE) == STATUS_IO_DEVICE_ERROR && !strcmp(calls,"CIQSPRFAD"));
     assert(c.RomDmaAwaitingDrain && !c.RomBootShutdownComplete);
+    c = session(); fail_at = 'U';
+    assert(SofFinishRomBoot(&c, TRUE) == STATUS_IO_DEVICE_ERROR && !strcmp(calls,"CIQSPRFADU"));
+    assert(!c.RomBootShutdownComplete);
+    c = session(); c.RomDmaAwaitingDrain = c.RomFlushPositionAwaitingDrain = 0;
+    assert(SofFinishRomBoot(&c, FALSE) == 0 && !strcmp(calls,"CIQSPRU"));
     c = session(); c.IpcFaulted = 1;
-    assert(SofFinishRomBoot(&c, TRUE) == STATUS_DEVICE_PROTOCOL_ERROR && !strcmp(calls,"CIQSPRFAD"));
+    assert(SofFinishRomBoot(&c, TRUE) == STATUS_DEVICE_PROTOCOL_ERROR && !strcmp(calls,"CIQSPRFADU"));
     assert(!c.RomBootShutdownComplete);
     return 0;
 }

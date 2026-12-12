@@ -496,8 +496,9 @@ Failed:
 
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
 /* One explicit WDM adapter per prepared ROM device generation. Acquire
- * during PrepareHardware (PASSIVE_LEVEL), not by borrowing an enabler's
- * pointer. KMDF serializes the start/stop and D0 callbacks; surprise
+ * at PASSIVE_LEVEL using the actual PCI PDO. The simplified target takes
+ * the reference only after platform and journal admission. KMDF serializes
+ * the start/stop and D0 callbacks; surprise
  * removal closes admission but never releases the adapter itself.
  * This ownership is NOT a guarantee that HAL keeps IOVAs valid after
  * device loss. Both physical admission gates remain mandatory. */
@@ -512,6 +513,9 @@ NTSTATUS SofPrepareRomDmaAdapter(PSOF_DEVICE_CONTEXT Ctx)
         Ctx->RomOwnedDmaAdapter || Ctx->RomOwnedDmaCount ||
         SofDeviceRemoved(Ctx))
         return STATUS_INVALID_DEVICE_STATE;
+#ifdef PUJJO_SIMPLIFIED_ROM_BOOT
+    if (!SofDmaPublicationGateOpen(Ctx)) return STATUS_DEVICE_NOT_READY;
+#endif
     pdo = WdfDeviceWdmGetPhysicalDevice(Ctx->WdfDevice);
     if (!pdo) return STATUS_INVALID_DEVICE_STATE;
     description.Version = DEVICE_DESCRIPTION_VERSION3;
@@ -2601,11 +2605,11 @@ NTSTATUS SofFinishRomBoot(PSOF_DEVICE_CONTEXT Ctx, BOOLEAN FirmwareVerified)
         if (retireStatus == STATUS_SUCCESS)
             retireStatus = SofRomDrainAndRelease(Ctx);
     }
+    if (retireStatus == STATUS_SUCCESS)
+        retireStatus = SofReleaseRomDmaAdapter(Ctx);
     if (status != STATUS_SUCCESS) return status;
     if (retireStatus != STATUS_SUCCESS) return retireStatus;
     if (SofDeviceRemoved(Ctx)) return STATUS_DEVICE_REMOVED;
-    if (Ctx->RomDmaAwaitingDrain || Ctx->RomFlushPositionAwaitingDrain)
-        return STATUS_DEVICE_NOT_READY;
     if (ipcFaulted) return STATUS_DEVICE_PROTOCOL_ERROR;
     if (FirmwareVerified) {
         Ctx->RomBootShutdownComplete = TRUE;
@@ -2822,15 +2826,18 @@ SofStartFirmwareBoot(
         return status == STATUS_SUCCESS ? STATUS_DEVICE_NOT_READY : status;
     }
 
+#ifdef PUJJO_SIMPLIFIED_ROM_BOOT
+    status = SofPrepareRomDmaAdapter(Ctx);
+    if (status != STATUS_SUCCESS) goto stage_failed;
+#endif
+
     /* Allocate Contiguous DMA Buffer for Firmware Payload */
     status = SofAllocateOwnedDmaBuffer(Ctx, fwInfo.PayloadSize, WdfDmaDirectionWriteToDevice, fwDma);
     if (!NT_SUCCESS(status)) {
         char err[128];
         RtlStringCbPrintfA(err, sizeof(err), "[12-ERR] Failed to allocate FW DMA buffer: 0x%08x\n", status);
         SofLogBreadcrumb(err);
-        SofCloseDmaPublicationGate(Ctx);
-        SofFreeFirmwareBuffer(rawFw);
-        return status;
+        goto stage_failed;
     }
 
     /* Allocate BDL Descriptor List Buffer (4096 bytes) */
@@ -2839,10 +2846,7 @@ SofStartFirmwareBoot(
         char err[128];
         RtlStringCbPrintfA(err, sizeof(err), "[12-ERR] Failed to allocate BDL DMA buffer: 0x%08x\n", status);
         SofLogBreadcrumb(err);
-        SofFreeDmaBuffer(Ctx, fwDma);
-        SofCloseDmaPublicationGate(Ctx);
-        SofFreeFirmwareBuffer(rawFw);
-        return status;
+        goto stage_failed;
     }
 
     /* Copy stripped payload into DMA staging memory */
@@ -2852,6 +2856,7 @@ SofStartFirmwareBoot(
 
     /* Free raw file copy */
     SofFreeFirmwareBuffer(rawFw);
+    rawFw = NULL;
 
     /* Finish all potentially failing allocations before any mutable MMIO.
      * The firmware and ICCMAX pairs already live in their original slots;
@@ -3440,6 +3445,7 @@ stop_dma:
         goto boot_failed;
     }
 stage_failed:
+    SofFreeFirmwareBuffer(rawFw);
     /* Allocation failed before SofAcquireBootProcessing: no mutable MMIO
      * has occurred. StopIccmax only frees its unpublished pair here. */
     (VOID)SofStopIccmaxDma(Ctx, iccmax);
@@ -3450,6 +3456,10 @@ stage_failed:
         SofFreeDmaBuffer(Ctx, &Ctx->RomFlushPosition);
 #endif
     SofCloseDmaPublicationGate(Ctx);
+#ifdef PUJJO_SIMPLIFIED_ROM_BOOT
+    if (SofReleaseRomDmaAdapter(Ctx) != STATUS_SUCCESS)
+        SofLogBreadcrumb("[ROM-DMA] Unpublished staging cleanup left an outstanding owner.\n");
+#endif
     return status;
 
 boot_failed:

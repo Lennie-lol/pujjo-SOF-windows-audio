@@ -745,7 +745,7 @@ SofEvtDevicePrepareHardware(
     }
 #endif /* PUJJO_DMIC_ROM_BOOT_CANDIDATE */
 
-#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+#if defined(PUJJO_DMIC_ROM_BOOT_CANDIDATE) && !defined(PUJJO_SIMPLIFIED_ROM_BOOT)
     status = SofPrepareRomDmaAdapter(ctx);
     if (status != STATUS_SUCCESS) goto PreparationFailed;
 #endif
