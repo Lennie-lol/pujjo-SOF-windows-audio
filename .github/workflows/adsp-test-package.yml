@@ -71,6 +71,7 @@ jobs:
           $toolsets.FullName | Out-File build-logs/wdk-toolsets.txt
           if (!$toolsets) { throw 'WindowsKernelModeDriver10.0 integration missing after setup' }
       - name: Build, test-sign and verify the discovery package
+        timeout-minutes: 5
         shell: powershell
         run: ./packaging/adsp-test/New-Package.ps1 "$env:RUNNER_TEMP/adsp-test"
       - uses: actions/upload-artifact@v4

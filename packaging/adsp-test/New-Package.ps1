@@ -24,7 +24,7 @@ $inf = "$Output/driver/pujjo_adsp_discovery.inf"
 $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pujjo ADSP Discovery 9dd5b07 Test' -CertStoreLocation Cert:\CurrentUser\My -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(30)
 try {
     Export-Certificate -Cert $cert -FilePath "$Output/discovery-test.cer" | Out-Null
-    Import-Certificate -FilePath "$Output/discovery-test.cer" -CertStoreLocation Cert:\CurrentUser\Root | Out-Null
+    Import-Certificate -FilePath "$Output/discovery-test.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
     Invoke-Checked $sign @('sign','/sha1',$cert.Thumbprint,'/fd','SHA256',$sys)
     Invoke-Checked $infCheck @('/w','/v',$inf)
     Invoke-Checked $catTool @("/driver:$Output/driver",'/os:10_GE_X64','/uselocaltime')
@@ -41,6 +41,6 @@ try {
         if ($errors) { throw ($errors | Out-String) }
     }
 } finally {
-    Remove-Item "Cert:\CurrentUser\Root\$($cert.Thumbprint)" -ErrorAction SilentlyContinue
+    Remove-Item "Cert:\LocalMachine\Root\$($cert.Thumbprint)" -ErrorAction SilentlyContinue
     Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue
 }
