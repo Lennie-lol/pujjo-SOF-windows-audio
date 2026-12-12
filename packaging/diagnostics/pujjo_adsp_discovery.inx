@@ -29,6 +29,12 @@ CopyFiles=Discovery.Files
 [Discovery.Files]
 pujjo_adsp_discovery.sys
 
+[Discovery.NT.HW]
+AddReg=Discovery.InitialState
+
+[Discovery.InitialState]
+HKR,,PujjoAdspDiscovery,0x00000000,"schema=1;state=not-run"
+
 [Discovery.NT.Services]
 AddService=pujjo_adsp_discovery,0x00000002,Discovery.Service
 

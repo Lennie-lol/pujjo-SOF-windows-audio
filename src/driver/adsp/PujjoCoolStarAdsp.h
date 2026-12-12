@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* ABI derived from CoolStar sklhdaudbus adsp.h and fdo.h, revision
- * 5477b93a3b68c474819abf2094a49d0e2d8d9799. Copyright 2024 CoolStar.
+/* ABI derived from CoolStar sklhdaudbus adsp.h and fdo.h, tag 1.0.6
+ * (76dbc244c36645796df03c53ddc6122e059e2d62). Copyright 2024 CoolStar.
  * See LICENSE-CoolStar.txt for the redistribution terms. */
 #ifndef PUJJO_COOLSTAR_ADSP_H
 #define PUJJO_COOLSTAR_ADSP_H

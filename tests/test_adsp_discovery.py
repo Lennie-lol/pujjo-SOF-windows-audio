@@ -17,6 +17,8 @@ inf = INF.read_text()
 models = re.search(r"^\[Models\.NTamd64[^\n]*\]\n([^\[]*)", inf, re.MULTILINE)[1]
 assert models.strip() == r"%Description%=Discovery,CSAUDIO\ADSP&CTLR_VEN_8086&CTLR_DEV_54C8"
 assert not re.search(r"(?im)^\s*(addfilter|upperfilters|lowerfilters|addinterface)\b", inf)
+assert '[Discovery.NT.HW]\nAddReg=Discovery.InitialState' in inf
+assert 'HKR,,PujjoAdspDiscovery,0x00000000,"schema=1;state=not-run"' in inf
 project = ET.parse(ROOT / "pujjo_adsp_discovery.vcxproj")
 units = {e.attrib["Include"] for e in project.findall(".//{*}ClCompile[@Include]")}
 assert units == {
