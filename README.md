@@ -3,10 +3,10 @@
 **Experimental open-source Windows 11 audio driver development for Google Pujjo / Pujjo1e Chromebooks**  
 **Build milestone (2026-11-17):** GitHub Actions #10 on `main` passed the WDK
 Debug and Release builds plus portable regressions. Windows 11 VM Debug and
-Release builds also passed. See [PREINSTALL_READINESS.md](PREINSTALL_READINESS.md)
+Release builds also passed. See [docs/archive/PREINSTALL_READINESS.md](docs/archive/PREINSTALL_READINESS.md)
 for the remaining blockers. No version bump.
 
-**Development update (2026-11-18):** GitHub Actions [run #69](https://github.com/Lennie-lol/pujjo-SOF-windows-audio/actions/runs/44368075960) passed WDK Debug/Release and portable regression jobs on development commit `4831d721`. All repository development branches are consolidated into `main` using the newest validated source, with older branch history preserved and documentation reconciled. This is not proof of functional audio; the consolidation commit requires its own validation. Offline-only development changes are excluded. See [PREINSTALL_READINESS.md](PREINSTALL_READINESS.md).
+**Development update (2026-11-18):** GitHub Actions [run #69](https://github.com/Lennie-lol/pujjo-SOF-windows-audio/actions/runs/44368075960) passed WDK Debug/Release and portable regression jobs on development commit `4831d721`. All repository development branches are consolidated into `main` using the newest validated source, with older branch history preserved and documentation reconciled. This is not proof of functional audio; the consolidation commit requires its own validation. Offline-only development changes are excluded. See [docs/archive/PREINSTALL_READINESS.md](docs/archive/PREINSTALL_READINESS.md).
 
 **Current source version:** `v0.0.17` · **Status:** source-only / development · **License:** see [`LICENSE`](LICENSE)
 
@@ -154,7 +154,7 @@ The intended Windows implementation must serialize PnP ownership, D0/D3 entry/ex
 
 After inspecting the actual GitHub Actions Debug and Release failure logs for runs #1 and #2, v0.0.17 fixes the proven `/kernel` and WDK Resource Hub mistakes, uses the documented Resource Hub path **byte-size**, and removes imported desktop CRT headers from the relevant KMDF codec/clock code. A kernel-build compile-time guard now rejects test-only RT5682S writes. Focused mock WDK type and Windows-targeted Clang syntax checks were added, alongside the original portable tests.
 
-**Current locally verified results:** 26/26 offline commands passed; 80/80 GCC/Clang strict, sanitizer and GCC analyzer test variants passed; the separately supplied Linux topology and kernel-reference checks passed. See [`TEST_RESULTS_v0.0.17.md`](TEST_RESULTS_v0.0.17.md) for exact limitations and evidence. These test counts do not include any successful MSVC/WDK compilation. A fresh GitHub Actions run is still required.
+**Current locally verified results:** 26/26 offline commands passed; 80/80 GCC/Clang strict, sanitizer and GCC analyzer test variants passed; the separately supplied Linux topology and kernel-reference checks passed. See [`docs/archive/TEST_RESULTS_v0.0.17.md`](docs/archive/TEST_RESULTS_v0.0.17.md) for exact limitations and evidence. These test counts do not include any successful MSVC/WDK compilation. A fresh GitHub Actions run is still required.
 
 ## What changed in v0.0.16
 
@@ -168,7 +168,7 @@ Compared with v0.0.15, this release:
 6. Updated the main DSP Visual Studio project to a **WDK/KMDF driver configuration** (documented KMDF 1.33); still unverified under MSVC.
 7. Improved CI so portable checks and Windows Debug/Release build attempts run independently, retaining logs and marking any outputs **NOT INSTALLABLE / NOT HARDWARE VERIFIED**.
 
-See [`CHANGELOG_PUJJO.md`](CHANGELOG_PUJJO.md), [`CHANGES.md`](CHANGES.md) and [`CODEX_RESULTS.md`](CODEX_RESULTS.md) for the full development record.
+See [`CHANGELOG_PUJJO.md`](CHANGELOG_PUJJO.md), [`CHANGES.md`](CHANGES.md) and [`docs/archive/CODEX_RESULTS.md`](docs/archive/CODEX_RESULTS.md) for the full development record.
 
 ## Source layout
 
@@ -186,10 +186,10 @@ scripts/                               # Read-only diagnostics and development t
 tests/                                 # Portable C, Python and static tests
 Build_Pujjo.pyw                        # Windows development GUI (not installer)
 README.md                              # This consolidated guide
-START_HERE.md                          # Short current-release entry point
-CODEX_RESULTS.md, TEST_RESULTS.md       # Actual development/test evidence
-REMAINING_BLOCKERS.md                  # Detailed outstanding work
-RESEARCH_v0.0.16.md                    # Firmware and API provenance
+docs/archive/START_HERE.md                          # Short current-release entry point
+docs/archive/CODEX_RESULTS.md, docs/archive/TEST_RESULTS.md       # Actual development/test evidence
+docs/archive/REMAINING_BLOCKERS.md                  # Detailed outstanding work
+docs/archive/RESEARCH_v0.0.16.md                    # Firmware and API provenance
 LICENSE                                # Required copyright/license notices
 ```
 
@@ -242,7 +242,7 @@ python tools/analyze_acpi_audio.py --ssdt /path/to/SSDT.dat
 | External Linux topology/kernel fixtures | Skipped where not supplied |
 | Actual Chromebook audio, Driver Verifier and HLK | **Not run** |
 
-These are recorded development results, **not proof of hardware readiness**. The reports note host WDF doubles, sanitizer limits and skipped cases; consult [`TEST_RESULTS.md`](TEST_RESULTS.md) and `validation-v0.0.16/` for the actual evidence. Historical logs and counts may describe older revisions.
+These are recorded development results, **not proof of hardware readiness**. The reports note host WDF doubles, sanitizer limits and skipped cases; consult [`docs/archive/TEST_RESULTS.md`](docs/archive/TEST_RESULTS.md) and `docs/archive/validation-v0.0.16/` for the actual evidence. Historical logs and counts may describe older revisions.
 
 ## Compiling on Windows or GitHub Actions
 
@@ -299,7 +299,7 @@ These report SMBIOS/PnP identifiers and available firmware facts; they **cannot*
 7. **Concurrency and power:** prove D0/D3, ISR/DPC, DMA quiescence, cancellation, surprise removal and lock order under actual WDF; replace simulated coordination with a separately reviewed Windows cross-device design.
 8. **Controlled validation only after the above:** use a recoverable development machine, hardware measurements, debugger, proper packaging/signing, Driver Verifier, suspend/resume/failure tests and appropriate audio certification. The daily-use Chromebook should not be the first experiment.
 
-For tracked blockers and evidence see [`REMAINING_BLOCKERS.md`](REMAINING_BLOCKERS.md), [`CODEX_RESULTS.md`](CODEX_RESULTS.md) and [`RESEARCH_v0.0.16.md`](RESEARCH_v0.0.16.md).
+For tracked blockers and evidence see [`docs/archive/REMAINING_BLOCKERS.md`](docs/archive/REMAINING_BLOCKERS.md), [`docs/archive/CODEX_RESULTS.md`](docs/archive/CODEX_RESULTS.md) and [`docs/archive/RESEARCH_v0.0.16.md`](docs/archive/RESEARCH_v0.0.16.md).
 
 ## Licensing and upstream references
 
@@ -310,7 +310,7 @@ For tracked blockers and evidence see [`REMAINING_BLOCKERS.md`](REMAINING_BLOCKE
 - Optional public Windows codec reference: [coolstar/rt5682s](https://github.com/coolstar/rt5682s), subject to its own Apache-2.0/MS-PL attribution requirements and separate device validation. No such source has been imported here.
 - Microsoft driver docs: [WDK build](https://learn.microsoft.com/en-us/windows-hardware/drivers/develop/building-a-driver), [WDF hardware resources](https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/finding-and-mapping-hardware-resources), [SPB Resource Hub connection IDs](https://learn.microsoft.com/en-us/windows-hardware/drivers/spb/connection-ids-for-spb-connected-peripheral-devices), [SPB transfer lists](https://learn.microsoft.com/en-us/windows-hardware/drivers/spb/using-the-spb-transfer-list-structure), [GPIO resources](https://learn.microsoft.com/en-us/windows-hardware/drivers/gpio/gpio-based-hardware-resources), [common buffers](https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/using-common-buffers).
 
-**In short:** v0.0.17 now compiles on Windows WDK in Debug and Release. It is still **not an installable or working audio driver**. See [PREINSTALL_READINESS.md](PREINSTALL_READINESS.md) for hardware-free validation and the missing real firmware/audio pipeline.
+**In short:** v0.0.17 now compiles on Windows WDK in Debug and Release. It is still **not an installable or working audio driver**. See [docs/archive/PREINSTALL_READINESS.md](docs/archive/PREINSTALL_READINESS.md) for hardware-free validation and the missing real firmware/audio pipeline.
 
 
 ### Windows CI compile-fix iteration (after Actions run #1, 2026-11-17)

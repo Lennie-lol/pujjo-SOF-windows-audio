@@ -6,7 +6,7 @@
 - Added an explicit compile-time barrier forbidding mock RT5682S register writes in kernel builds.
 - Updated the existing host transport/loader test harness for the fixed-width types. Added a CI-regression contract test and an isolated fake-WDK header/Windows-targeting-Clang syntax test covering board ID, resource policy, codec and clock planner, including a negative compilation test of the write barrier.
 - Preserved the original firmware boot, hardware-activation safety gates, board allowlist, PnP-resource checks, and source-only packaging. No new hardware access or installable package was enabled.
-- **All available local checks passed**: 26 offline commands, 80 strict/sanitizer/analyzer compiler matrix cases, two optional user-supplied Linux reference checks, and ZIP/checksum verification. See `TEST_RESULTS_v0.0.17.md`.
+- **All available local checks passed**: 26 offline commands, 80 strict/sanitizer/analyzer compiler matrix cases, two optional user-supplied Linux reference checks, and ZIP/checksum verification. See `docs/archive/TEST_RESULTS_v0.0.17.md`.
 - **Critical limit:** These are code fixes based on the Windows compiler's actual logs, but the changed revision has **not** yet passed a new Microsoft WDK CI build. Windows Debug/Release, DSP boot and actual audio remain unverified.
 
 # Changes in v0.0.16 — 2026-11-17
@@ -25,7 +25,7 @@ No hardware activation or security bypass was added. Existing licenses and upstr
 
 # v0.0.14 — 14 November 2026
 
-Software audit and regression fixes; see [CHANGES.md](CHANGES.md) and [CODEX_RESULTS.md](CODEX_RESULTS.md). Source only; Windows build and all hardware remain unverified.
+Software audit and regression fixes; see [CHANGES.md](CHANGES.md) and [docs/archive/CODEX_RESULTS.md](docs/archive/CODEX_RESULTS.md). Source only; Windows build and all hardware remain unverified.
 
 ## v0.0.13 (2026-11-14)
 
