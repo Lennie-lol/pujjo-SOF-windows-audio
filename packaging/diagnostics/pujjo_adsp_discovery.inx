@@ -1,0 +1,51 @@
+; SPDX-License-Identifier: BSD-3-Clause
+[Version]
+Signature="$Windows NT$"
+Class=System
+ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+CatalogFile=pujjo_adsp_discovery.cat
+DriverVer=12/12/2026,0.0.28.0
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir=13
+
+[SourceDisksNames]
+1=%Disk%,,,
+
+[SourceDisksFiles]
+pujjo_adsp_discovery.sys=1
+
+[Manufacturer]
+%Provider%=Models,NTamd64.10.0...26100
+
+[Models.NTamd64.10.0...26100]
+%Description%=Discovery,CSAUDIO\ADSP&CTLR_VEN_8086&CTLR_DEV_54C8
+
+[Discovery.NT]
+CopyFiles=Discovery.Files
+
+[Discovery.Files]
+pujjo_adsp_discovery.sys
+
+[Discovery.NT.Services]
+AddService=pujjo_adsp_discovery,0x00000002,Discovery.Service
+
+[Discovery.Service]
+DisplayName=%Description%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\pujjo_adsp_discovery.sys
+
+[Discovery.NT.Wdf]
+KmdfService=pujjo_adsp_discovery,Discovery.Wdf
+
+[Discovery.Wdf]
+KmdfLibraryVersion=1.33
+
+[Strings]
+Provider="Pujjo SOF Windows Audio Project"
+Disk="Pujjo ADSP discovery diagnostic"
+Description="Pujjo CoolStar ADSP interface discovery"
