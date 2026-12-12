@@ -16,7 +16,7 @@ function Get-Target {
     if ($signed.Count -ne 1 -or $signed[0].DriverProviderName -ne 'CoolStar' -or
         $signed[0].DriverVersion -ne '1.0.6.0') { throw 'Expected CoolStar bus version 1.0.6.0' }
     $hdmi = @($present | Where-Object {
-        $_.InstanceId -like 'HDAUDIO\FUNC_01&VEN_8086&DEV_281C&*' -and
+        $_.InstanceId -match '^HDAUDIO\\(?:SGPC_)?FUNC_01&VEN_8086&DEV_281C&' -and
         (Get-Property $_.InstanceId 'Parent') -eq $parent
     })
     if ($hdmi.Count -ne 1 -or $hdmi[0].Status -ne 'OK' -or
