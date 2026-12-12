@@ -1089,7 +1089,7 @@ NTSTATUS SofIpcGetBootFirmwareVersion(
                                         SOF_FW_BOOT_READY_RECEIVED);
         ExReleaseRundownProtection(&Ctx->IpcRundown);
     }
-    if (NT_SUCCESS(status)) {
+    if (status == STATUS_SUCCESS) {
         pj_ipc4_boot_caps caps;
         /* One DMIC and one analog lease can coexist. Require the full
          * mailbox capacity used by the current single-block transport. */
