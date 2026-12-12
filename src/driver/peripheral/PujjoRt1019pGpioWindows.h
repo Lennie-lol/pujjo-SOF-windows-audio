@@ -26,6 +26,10 @@ typedef struct _PJ1019_GPIO_WINDOWS {
     BOOLEAN ShutdownConfirmed;
     BOOLEAN Calibrated;
     BOOLEAN Faulted;
+    BOOLEAN Removed;
+    BOOLEAN BindingKnown;
+    ULONG ConnectionLow;
+    ULONG ConnectionHigh;
     PJ1019_SDB_POLARITY Polarity;
 } PJ1019_GPIO_WINDOWS;
 /* Caller must validate: Google Pujjo SMBIOS, RTL1019 PnP hardware ID,
@@ -42,6 +46,9 @@ _IRQL_requires_(PASSIVE_LEVEL)
 NTSTATUS Pj1019GpioOpen(WDFDEVICE device, ULONG idLow, ULONG idHigh,
                         PJ1019_SDB_POLARITY Polarity, PJ1019_GPIO_WINDOWS *gpio);
 NTSTATUS Pj1019GpioClose(PJ1019_GPIO_WINDOWS *gpio);
+/* Terminal invalidation: never touch GPIO after surprise removal. */
+_IRQL_requires_(PASSIVE_LEVEL)
+VOID Pj1019GpioMarkRemoved(PJ1019_GPIO_WINDOWS *gpio);
 /* The DSP owner holds mute before calling StartMuted or Shutdown. Only
  * StartMuted may assert SDB. Shutdown also works after a latched fault. */
 NTSTATUS Pj1019GpioStartMuted(PJ1019_GPIO_WINDOWS *gpio, const PJ1019_RUNTIME_PROFILE *profile);
