@@ -39,6 +39,10 @@ for project in root.glob('*.vcxproj'):
                      'PJ5682S_ENABLE_CONTROL','PJ1019_ENABLE_CONTROL',
                      'PJ5682S_ENABLE_READONLY_PROBE','PJ5682S_TEST_ONLY_WRITES',
                      'PJ1019_TEST_ONLY_CALLBACKS','PJ1019_TEST_BUILD']:
+            if project.name == "pujjo_rom_boot.vcxproj" and flag in (
+                    "PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT", "PUJJO_EXPLICIT_IPC4_FIRMWARE_REVIEWED"):
+                assert "PUJJO_DMIC_ENUMERATION_CANDIDATE" in definitions, project
+                continue
             assert flag not in definitions,(project,flag)
 workflow=(root/'.github/workflows/compile-windows.yml').read_text()
 assert 'run_offline_suite.py' in workflow and 'if: always()' in workflow

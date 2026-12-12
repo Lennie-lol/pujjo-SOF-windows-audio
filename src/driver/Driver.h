@@ -16,7 +16,9 @@
 #ifdef _KERNEL_MODE
 #include <ntddk.h>
 #include <wdf.h>
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
 #include <portcls.h>
+#endif
 #include "Device.h"
 
 /**

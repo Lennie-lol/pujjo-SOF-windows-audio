@@ -189,8 +189,8 @@ with tempfile.TemporaryDirectory(prefix='pj_cavs_core_') as d:
     subprocess.run([str(exe)],check=True,timeout=10)
 core_start=boot.split('/* Match the bundled cAVS reference:',1)[1].split('/* Wait for ROM IPC ACK',1)[0]
 assert core_start.index('SofCavsCoreTransition(Ctx, reset, 0') < core_start.index('SofCavsCoreTransition(Ctx, stall, 0')
-assert boot.index('SofStartIccmaxDma(Ctx, &iccmax)') < boot.index('SofCavsCoreTransition(Ctx, HDA_DSP_ADSPCS_SPA_MASK(1)') < boot.index('SofDspWrite32(bar4, Ctx->HwDesc->HipcIdr, ipcHdr)')
-assert boot.index('SofStopIccmaxDma(Ctx, &iccmax)') < boot.index('KeWaitForSingleObject(&Ctx->FwReadyEvent')
+assert boot.index('SofStartIccmaxDma(Ctx, iccmax)') < boot.index('SofCavsCoreTransition(Ctx, HDA_DSP_ADSPCS_SPA_MASK(1)') < boot.index('SofDspWrite32(bar4, Ctx->HwDesc->HipcIdr, ipcHdr)')
+assert boot.index('SofStopIccmaxDma(Ctx, iccmax)') < boot.index('KeWaitForSingleObject(&Ctx->FwReadyEvent')
 iccmax=loader.split('static NTSTATUS SofStopIccmaxDma(',1)[1].split('static NTSTATUS SofQueryBootedFirmwareVersion',1)[0]
 assert iccmax.index('SofStopAndDetachBootStream(') < iccmax.index('Dma->Published = FALSE;') < iccmax.index('SofFreeDmaBuffer(')
 print('PASS: cAVS register transitions reject timeout, missing acknowledgement, and disappearing MMIO')
@@ -242,7 +242,7 @@ with tempfile.TemporaryDirectory(prefix='pj_loader_bdl_') as d:
     subprocess.run([os.environ.get('CC','cc'),'-std=c11','-Wall','-Wextra','-Werror',
                     *shlex.split(os.environ.get('CFLAGS','')),str(src),'-o',str(exe)],check=True,timeout=60)
     subprocess.run([str(exe)],check=True,timeout=10)
-assert boot.index('dmaConfigured = TRUE;') < boot.index('SofLoaderDmaAddressesMatch(streamRegs,') < boot.index('SofStartIccmaxDma(Ctx, &iccmax)')
+assert boot.index('dmaConfigured = TRUE;') < boot.index('SofLoaderDmaAddressesMatch(streamRegs,') < boot.index('SofStartIccmaxDma(Ctx, iccmax)')
 assert detach.index('writel(0, Registers + SOF_HDA_ADSP_REG_SD_BDLPU)') < detach.index('SofLoaderDmaAddressesMatch(Registers, 0, 0)') < detach.rindex('SofCodeLoaderReadControl(Registers)')
 assert stop.index('SofStopAndDetachBootStream(') < stop.index('dmaConfigured = FALSE;')
 assert "if (Ctx->BootPpBitsAdded & (1u << streamIndex))" in stop

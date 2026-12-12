@@ -25,7 +25,7 @@ SUITES=[
  'tests/test_preinstall_guards.py','tests/test_dsp_submission_preflight_static.py',
  'tests/test_forced_safe_kmdf_stub.py',
  'tests/test_diagnostic_prepare.py','tests/test_diagnostic_disarm.py','tests/test_dmic_diagnostic.py','tests/test_v8_dmic_candidate.py','tests/test_dmic_detection.py','tests/test_dmic_dma_preflight.py','tests/test_owned_dma_preflight.py','tests/test_dma_journal.py','tests/test_rom_dma_release.py',
- 'tests/test_rom_halt_fail_closed.py',
+ 'tests/test_simplified_rom_boot.py','tests/test_rom_halt_fail_closed.py',
  'tests/run_post_dma_rom_tests.py',
  'tests/test_iccmax_transport.py',
  'tests/test_cold_boot_dpc.py',

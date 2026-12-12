@@ -9,7 +9,7 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 ipc = (root / "src/driver/Ipc.c").read_text()
 device = (root / "src/driver/Device.c").read_text()
-control = ipc[ipc.index("static BOOLEAN SofIpcSetIrqBits("):ipc.index("/**\n * @brief Captures and persists")]
+control = ipc[ipc.index("static BOOLEAN SofIpcSetIrqBits("):ipc.index("#ifndef PUJJO_SIMPLIFIED_ROM_BOOT\n/**\n * @brief Captures and persists")]
 isr = "BOOLEAN\nSofIpcIsrCheck(" + ipc.split("BOOLEAN\nSofIpcIsrCheck(", 1)[1].split("\n/**", 1)[0]
 callbacks = device[device.index("NTSTATUS\nSofEvtInterruptEnable("):]
 fixture = r"""

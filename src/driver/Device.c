@@ -21,15 +21,19 @@
 #include "PujjoBoardId.h"
 #include "Device.h"
 #include "Loader.h"
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
 #include "Topo.h"
 #include "WaveRt.h"
 #include "PujjoAudioBus.h"
+#endif
 #include "PujjoIpc4Protocol.h"
 #ifdef PUJJO_ENABLE_EXPERIMENTAL_ANALOG
 #include "PujjoAnalog.h"
 #endif
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
 #include "HdaBusInterface.h"
 #include "HdaVerb.h"
+#endif
 #include <ntstrsafe.h>
 #include <initguid.h>
 #include <wdmguid.h>
@@ -54,6 +58,10 @@ NTSYSAPI NTSTATUS NTAPI ZwFlushKey(_In_ HANDLE KeyHandle);
 #if defined(PUJJO_DMIC_ROM_BOOT_CANDIDATE) && (!defined(PUJJO_DMIC_ENUMERATION_CANDIDATE) || \
     defined(PUJJO_ENABLE_EXPERIMENTAL_AUDIO) || defined(PUJJO_ENABLE_EXPERIMENTAL_ANALOG))
 #error ROM boot candidate is compile-only and must not include any audio activation
+#endif
+
+#if defined(PUJJO_SIMPLIFIED_ROM_BOOT) && !defined(PUJJO_DMIC_ROM_BOOT_CANDIDATE)
+#error The dedicated ROM target requires the guarded compile-only ROM candidate
 #endif
 
 #if defined(PUJJO_DMIC_ROM_PREFLIGHT) && (!defined(PUJJO_DSP_BOOT_DIAGNOSTIC) || \
@@ -626,6 +634,7 @@ SofEvtDevicePrepareHardware(
     status = SofDiscoverHdaCaps(ctx);
     if (!NT_SUCCESS(status)) goto PreparationFailed;
 
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
     /* Controller status is observed without CRST writes. Wake-status
      * bits do not identify either ACPI peripheral on this board. */
     if (ctx->Bar0Length < SOF_HDA_REG_ICS + sizeof(USHORT)) {
@@ -634,6 +643,8 @@ SofEvtDevicePrepareHardware(
     }
     if (readw((PUCHAR)ctx->Bar0VirtualAddress + SOF_HDA_REG_ICS) & SOF_HDA_ICS_ICB)
         SofLogBreadcrumb("[HDA] ICB busy during read-only discovery\n");
+
+#endif
 
     {
         ULONG romSts = (ctx->Bar4VirtualAddress && ctx->HwDesc) ? SofReadRomStatus(ctx) : 0;
@@ -734,7 +745,7 @@ SofEvtDevicePrepareHardware(
     }
 #endif /* PUJJO_DMIC_ROM_BOOT_CANDIDATE */
 
-#ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+#if defined(PUJJO_DMIC_ROM_BOOT_CANDIDATE) && !defined(PUJJO_SIMPLIFIED_ROM_BOOT)
     status = SofPrepareRomDmaAdapter(ctx);
     if (status != STATUS_SUCCESS) goto PreparationFailed;
 #endif
@@ -752,6 +763,7 @@ PreparationFailed:
     return status;
 }
 
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
 /* Continue quiescing other endpoints after a failure. Report the first error
  * and preserve any buffers which WaveRT could not prove safe to release. */
 static NTSTATUS SofQuiesceDeviceStreams(PSOF_DEVICE_CONTEXT Ctx, BOOLEAN Release)
@@ -778,6 +790,7 @@ static NTSTATUS SofQuiesceDeviceStreams(PSOF_DEVICE_CONTEXT Ctx, BOOLEAN Release
     return status;
 }
 
+#endif
 /**
  * @brief KMDF EvtDeviceReleaseHardware callback.
  *
@@ -821,18 +834,24 @@ SofEvtDeviceReleaseHardware(
     SofLogBreadcrumb("[Teardown] SofEvtDeviceReleaseHardware starting...\n");
     SofCloseDmaPublicationGate(ctx);
 
+#ifdef PUJJO_SIMPLIFIED_ROM_BOOT
+    NTSTATUS status = STATUS_SUCCESS;
+#else
     NTSTATUS status = SofDisconnectAudioChild(ctx);
     NTSTATUS streamStatus = SofQuiesceDeviceStreams(ctx, TRUE);
     if (NT_SUCCESS(status)) status = streamStatus;
+#endif
     /* KMDF has disconnected the ISR. Drain any deferred work even on a
      * failed D0 transition where the normal pre-disable callback was skipped. */
     if (ctx->WdfInterrupt)
         KeFlushQueuedDpcs();
     SofIpcCleanup(ctx);
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
     SofNhltFreeAcpiTable(ctx->NhltTable);
     ctx->NhltTable = NULL;
     ctx->NhltTableSize = 0;
     RtlZeroMemory(&ctx->NhltInfo, sizeof(ctx->NhltInfo));
+#endif
 
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
     /* Start/stop ownership is independent of the framework DMA enabler.
@@ -956,6 +975,9 @@ SofEvtDeviceD0Entry(
 #endif
 
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
+#ifdef PUJJO_SIMPLIFIED_ROM_BOOT
+    return SofFinishRomBoot(ctx, TRUE);
+#else
     /* Future one-shot test ends after authenticated ROM entry, FW_READY
      * and the version IPC performed by the loader. No audio child/stream,
      * watchdog, dump or ongoing powered session is part of this candidate. */
@@ -988,6 +1010,7 @@ SofEvtDeviceD0Entry(
     ctx->RomBootShutdownComplete = TRUE;
     SofLogBreadcrumb("[ROM] FW_READY/version IPC and shutdown complete; journal remains dirty. No audio.\n");
     return STATUS_SUCCESS;
+#endif /* PUJJO_SIMPLIFIED_ROM_BOOT */
 #else
     if (g_CanaryArmed && ctx->ArmedTesting != 0 && ctx->EnablePortCls != 0) {
         NTSTATUS portStatus = SofPublishAudioChild(ctx);
@@ -1063,6 +1086,10 @@ SofEvtDeviceD0Exit(
 {
     PSOF_DEVICE_CONTEXT ctx = GetDeviceContext(Device);
     if (!SofHardwareDevelopmentAllowed() || !ctx->HardwarePrepared) return STATUS_SUCCESS;
+#ifdef PUJJO_SIMPLIFIED_ROM_BOOT
+    UNREFERENCED_PARAMETER(TargetState);
+    return SofFinishRomBoot(ctx, FALSE);
+#else
     SofCloseDmaPublicationGate(ctx);
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
     if (ctx->RomBootShutdownComplete) return STATUS_SUCCESS;
@@ -1127,8 +1154,10 @@ SofEvtDeviceD0Exit(
     if (NT_SUCCESS(restoreStatus) && (ctx->RomDmaAwaitingDrain || ctx->RomFlushPositionAwaitingDrain))
         return STATUS_DEVICE_NOT_READY;
     return restoreStatus;
+#endif /* PUJJO_SIMPLIFIED_ROM_BOOT */
 }
 
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
 /**
  * @brief Watchdog health confirmation timer callback executed 10s after D0Entry.
  *
@@ -1159,6 +1188,7 @@ SofEvtWatchdogHealthTimer(
     }
 }
 
+#endif
 VOID
 SofEvtDeviceSurpriseRemoval(_In_ WDFDEVICE Device)
 {

@@ -20,8 +20,10 @@
  */
 
 #include "Driver.h"
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
 #include "HdaVerb.h"
 #include "HdaBusInterface.h"
+#endif
 #include <ntstrsafe.h>
 
 extern void __cdecl __security_init_cookie(void);
@@ -648,9 +650,11 @@ SofEvtDeviceAdd(
     deviceContext = GetDeviceContext(device);
     RtlZeroMemory(deviceContext, sizeof(SOF_DEVICE_CONTEXT));
     deviceContext->WdfDevice = device;
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
     KeInitializeMutex(&deviceContext->AudioMutex, 0);
     KeInitializeSpinLock(&deviceContext->AudioPositionLock);
     deviceContext->CurrentPowerState = PowerDeviceD3;
+#endif
 
 #ifdef PUJJO_DSP_BOOT_DIAGNOSTIC
     /* Read-only one-shot resource discovery only. DMA common buffers are
@@ -681,6 +685,7 @@ SofEvtDeviceAdd(
 
 #endif /* ROM candidate takes its own WDM adapter in PrepareHardware. */
 
+#ifndef PUJJO_SIMPLIFIED_ROM_BOOT
     /* Initialize HDA Verb SpinLock */
     KeInitializeSpinLock(&deviceContext->HdaVerbLock);
 
@@ -757,6 +762,7 @@ SofEvtDeviceAdd(
         }
     }
 
+#endif
     DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_INFO_LEVEL,
                "[SOF] Device successfully created and initialized.\n");
     return STATUS_SUCCESS;
