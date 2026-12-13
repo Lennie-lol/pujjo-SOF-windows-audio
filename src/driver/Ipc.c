@@ -45,42 +45,39 @@ NTSYSAPI NTSTATUS NTAPI ZwFlushBuffersFile(_In_ HANDLE FileHandle, _Out_ PIO_STA
  */
 #define SOF_IPC_MAX_PAYLOAD 4096
 
-/**
- * @brief Initializes IPC synchronization primitives and allocates the shared reply buffer.
- *
- * Prepares the host-side IPC infrastructure by initializing the spinlock protecting
- * transmit state, resetting communication events, allocating non-paged memory for
- * receiving DSP replies, and setting the firmware boot state to NOT_STARTED.
- *
- * @param[in,out] Ctx Pointer to the SOF device context.
- * @return STATUS_SUCCESS on success, or STATUS_INSUFFICIENT_RESOURCES if pool allocation fails.
- */
-NTSTATUS
-SofIpcInitialize(
-    _In_ PSOF_DEVICE_CONTEXT Ctx
-)
+/* IpcLock is initialized once at DeviceAdd. Serialize the admission test
+ * with closure so a preempted caller cannot acquire a recycled rundown. */
+static BOOLEAN SofIpcAcquire(PSOF_DEVICE_CONTEXT Ctx)
 {
-    /* Initialize spinlock protecting IPC transmitter state and pending reply buffer */
-    ExInitializeRundownProtection(&Ctx->IpcRundown);
-    Ctx->IpcRundownClosed = FALSE;
-    KeInitializeSpinLock(&Ctx->IpcLock);
+    KIRQL irql;
+    BOOLEAN acquired;
+    KeAcquireSpinLock(&Ctx->IpcLock, &irql);
+    acquired = Ctx->IpcAccepting && !SofDeviceRemoved(Ctx) &&
+               ExAcquireRundownProtection(&Ctx->IpcRundown);
+    KeReleaseSpinLock(&Ctx->IpcLock, irql);
+    return acquired;
+}
 
-    /* Notification events: manually cleared before dispatch, signaled by DPC on completion */
-    KeInitializeEvent(&Ctx->IpcReplyEvent, NotificationEvent, FALSE);
-    KeInitializeEvent(&Ctx->FwReadyEvent, NotificationEvent, FALSE);
+NTSTATUS
+SofIpcInitialize(_In_ PSOF_DEVICE_CONTEXT Ctx)
+{
+    KIRQL irql;
+    NTSTATUS status = STATUS_SUCCESS;
 
-    /* Allocate non-paged kernel pool for holding incoming mailbox reply payloads */
-    Ctx->ReplyBufferSize = SOF_IPC_MAX_PAYLOAD;
-    Ctx->ReplyBuffer = ExAllocatePool2(POOL_FLAG_NON_PAGED,
-                                       Ctx->ReplyBufferSize,
+    KeWaitForSingleObject(&Ctx->IpcLifecycle, Executive, KernelMode, FALSE, NULL);
+    if (Ctx->ReplyBuffer || SofDeviceRemoved(Ctx)) {
+        status = STATUS_INVALID_DEVICE_STATE;
+        goto out;
+    }
+    Ctx->ReplyBuffer = ExAllocatePool2(POOL_FLAG_NON_PAGED, SOF_IPC_MAX_PAYLOAD,
                                        SOF_DEVICE_TAG);
     if (!Ctx->ReplyBuffer) {
-        DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL,
-                   "[SOF] Failed to allocate IPC reply buffer\n");
-        return STATUS_INSUFFICIENT_RESOURCES;
+        status = STATUS_INSUFFICIENT_RESOURCES;
+        goto out;
     }
-
-    RtlZeroMemory(Ctx->ReplyBuffer, Ctx->ReplyBufferSize);
+    Ctx->ReplyBufferSize = SOF_IPC_MAX_PAYLOAD;
+    KeInitializeEvent(&Ctx->IpcReplyEvent, NotificationEvent, FALSE);
+    KeInitializeEvent(&Ctx->FwReadyEvent, NotificationEvent, FALSE);
     Ctx->IpcTxBusy = FALSE;
     Ctx->IpcReplyReady = FALSE;
     Ctx->IpcFaulted = FALSE;
@@ -88,44 +85,59 @@ SofIpcInitialize(
     RtlZeroMemory(&Ctx->PendingReply, sizeof(Ctx->PendingReply));
     Ctx->FwState = SOF_FW_BOOT_NOT_STARTED;
 
-    DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_INFO_LEVEL,
-               "[SOF] IPC subsystem initialized successfully.\n");
-    return STATUS_SUCCESS;
+    if (Ctx->IpcRundownUsed)
+        ExReInitializeRundownProtection(&Ctx->IpcRundown);
+    else {
+        ExInitializeRundownProtection(&Ctx->IpcRundown);
+        Ctx->IpcRundownUsed = TRUE;
+    }
+    KeAcquireSpinLock(&Ctx->IpcLock, &irql);
+    Ctx->IpcAccepting = TRUE;
+    KeReleaseSpinLock(&Ctx->IpcLock, irql);
+out:
+    KeReleaseMutex(&Ctx->IpcLifecycle, FALSE);
+    return status;
 }
 
-/**
- * @brief Cancels IPC waiters and drains callers before the DSP loses power.
- *
- * @param[in,out] Ctx Pointer to the SOF device context.
- */
-VOID
-SofIpcQuiesce(
-    _In_ PSOF_DEVICE_CONTEXT Ctx
-)
+/* Caller holds IpcLifecycle. No sender needs that mutex to finish. */
+static VOID SofIpcCloseLocked(PSOF_DEVICE_CONTEXT Ctx)
 {
     KIRQL irql;
-    if (!Ctx->ReplyBuffer) return;
     KeAcquireSpinLock(&Ctx->IpcLock, &irql);
+    if (!Ctx->IpcAccepting) {
+        KeReleaseSpinLock(&Ctx->IpcLock, irql);
+        return;
+    }
+    Ctx->IpcAccepting = FALSE;
     Ctx->IpcFaulted = TRUE;
     Ctx->FwState = SOF_FW_BOOT_FAILED;
     KeSetEvent(&Ctx->IpcReplyEvent, IO_NO_INCREMENT, FALSE);
     KeSetEvent(&Ctx->FwReadyEvent, IO_NO_INCREMENT, FALSE);
     KeReleaseSpinLock(&Ctx->IpcLock, irql);
-    if (!Ctx->IpcRundownClosed) {
-        ExWaitForRundownProtectionRelease(&Ctx->IpcRundown);
-        Ctx->IpcRundownClosed = TRUE;
-    }
+    ExWaitForRundownProtectionRelease(&Ctx->IpcRundown);
+    ExRundownCompleted(&Ctx->IpcRundown);
+}
+
+VOID
+SofIpcQuiesce(_In_ PSOF_DEVICE_CONTEXT Ctx)
+{
+    KeWaitForSingleObject(&Ctx->IpcLifecycle, Executive, KernelMode, FALSE, NULL);
+    SofIpcCloseLocked(Ctx);
+    KeReleaseMutex(&Ctx->IpcLifecycle, FALSE);
 }
 
 VOID
 SofIpcCleanup(_In_ PSOF_DEVICE_CONTEXT Ctx)
 {
-    SofIpcQuiesce(Ctx);
+    KeWaitForSingleObject(&Ctx->IpcLifecycle, Executive, KernelMode, FALSE, NULL);
+    SofIpcCloseLocked(Ctx);
     if (Ctx->ReplyBuffer) {
         ExFreePoolWithTag(Ctx->ReplyBuffer, SOF_DEVICE_TAG);
         Ctx->ReplyBuffer = NULL;
         Ctx->ReplyBufferSize = 0;
+        RtlZeroMemory(&Ctx->PendingReply, sizeof(Ctx->PendingReply));
     }
+    KeReleaseMutex(&Ctx->IpcLifecycle, FALSE);
 }
 
 /* 54C8 uses cAVS. IRQ control RMWs run under the WDF interrupt lock. */
@@ -1056,7 +1068,7 @@ SofIpcSendMessage(
     NTSTATUS status;
     if (!Ctx || !Msg) return STATUS_INVALID_PARAMETER;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
-    if (!ExAcquireRundownProtection(&Ctx->IpcRundown))
+    if (!SofIpcAcquire(Ctx))
         return STATUS_DEVICE_NOT_READY;
     status = SofIpcSendWhilePowered(Ctx, Msg, Reply, TimeoutMs, SOF_FW_BOOT_COMPLETE);
     ExReleaseRundownProtection(&Ctx->IpcRundown);
@@ -1086,7 +1098,7 @@ NTSTATUS SofIpcGetBootFirmwareVersion(
     if (!reply.Payload) return STATUS_INSUFFICIENT_RESOURCES;
 
     status = STATUS_DEVICE_NOT_READY;
-    if (ExAcquireRundownProtection(&Ctx->IpcRundown)) {
+    if (SofIpcAcquire(Ctx)) {
         status = SofIpcSendWhilePowered(Ctx, &request, &reply, 500,
                                         SOF_FW_BOOT_READY_RECEIVED);
         ExReleaseRundownProtection(&Ctx->IpcRundown);

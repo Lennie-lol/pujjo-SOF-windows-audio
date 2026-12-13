@@ -650,6 +650,11 @@ SofEvtDeviceAdd(
     deviceContext = GetDeviceContext(device);
     RtlZeroMemory(deviceContext, sizeof(SOF_DEVICE_CONTEXT));
     deviceContext->WdfDevice = device;
+#ifndef PUJJO_DSP_BOOT_DIAGNOSTIC
+    /* Lifetime locks must exist even when PrepareHardware fails early. */
+    KeInitializeMutex(&deviceContext->IpcLifecycle, 0);
+    KeInitializeSpinLock(&deviceContext->IpcLock);
+#endif
 #ifndef PUJJO_SIMPLIFIED_ROM_BOOT
     KeInitializeMutex(&deviceContext->AudioMutex, 0);
     KeInitializeSpinLock(&deviceContext->AudioPositionLock);

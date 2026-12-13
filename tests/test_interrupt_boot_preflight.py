@@ -93,7 +93,11 @@ assert stop.index("SofStopAndDetachBootStream(") < stop.index("goto dma_unconfir
 assert "SofFreeDmaBuffer" not in boot.split("dma_unconfirmed:",1)[1]
 assert "ExWaitForRundownProtectionRelease" in ipc
 entry = ipc.split("NTSTATUS\nSofIpcSendMessage(",1)[1].split("\n}",1)[0]
-assert entry.index("ExAcquireRundownProtection") < entry.index("SofIpcSendWhilePowered") < entry.index("ExReleaseRundownProtection")
+acquire = ipc.split("static BOOLEAN SofIpcAcquire(",1)[1].split("\n}",1)[0]
+assert acquire.index("KeAcquireSpinLock") < acquire.index("IpcAccepting") < acquire.index("ExAcquireRundownProtection") < acquire.index("KeReleaseSpinLock")
+version = ipc.split("NTSTATUS SofIpcGetBootFirmwareVersion(",1)[1].split("\n}",1)[0]
+for caller in (entry, version):
+    assert caller.index("SofIpcAcquire(Ctx)") < caller.index("SofIpcSendWhilePowered") < caller.index("ExReleaseRundownProtection")
 assert device.index("SofDisconnectAudioChild(ctx)", device.index("SofEvtDeviceD0Exit(")) < device.index("powerStatus = SofPowerDownDsp(ctx)", device.index("SofEvtDeviceD0Exit("))
 
 # SPIB teardown follows confirmed RUN clear and rejects inaccessible MMIO.

@@ -76,7 +76,7 @@ typedef struct _SOF_IPC_MESSAGE {
 /**
  * @brief Initializes the IPC communication subsystem and allocates state buffers.
  *
- * Allocates the non-paged reply buffer, initializes synchronization spinlocks,
+ * Allocates the non-paged reply buffer, opens a new rundown generation,
  * and sets up synchronization events for synchronous command dispatch.
  *
  * @param[in,out] Ctx Pointer to the SOF device context.

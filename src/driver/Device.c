@@ -759,6 +759,9 @@ SofEvtDevicePrepareHardware(
 PreparationFailed:
     /* KMDF retires any interrupt created in this PrepareHardware pass
      * after ReleaseHardware. It was never enabled on this failure path. */
+#ifndef PUJJO_DSP_BOOT_DIAGNOSTIC
+    SofIpcCleanup(ctx);
+#endif
     SofUnmapPreparedBars(ctx);
     return status;
 }

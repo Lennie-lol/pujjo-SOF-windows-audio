@@ -388,7 +388,9 @@ typedef struct _SOF_DEVICE_CONTEXT {
 #endif
 #ifdef _KERNEL_MODE
     BOOLEAN             AudioDmaFaulted; /* An owned DMA record failed validation. */
-    BOOLEAN             IpcRundownClosed; /* PnP callbacks serialize closure. */
+    KMUTEX              IpcLifecycle; /* PASSIVE init, close and cleanup */
+    BOOLEAN             IpcRundownUsed;
+    BOOLEAN             IpcAccepting; /* protected by IpcLock */
     EX_RUNDOWN_REF      IpcRundown;
 #endif
 #ifndef PUJJO_SIMPLIFIED_ROM_BOOT
