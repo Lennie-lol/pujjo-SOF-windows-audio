@@ -22,9 +22,13 @@
  */
 
 #ifdef _KERNEL_MODE
+#ifdef PUJJO_PARENT_STAGING_ONLY
+#include <ntddk.h>
+#else
 #include "Device.h"
 #include <ntstrsafe.h>
-#if defined(PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT) && defined(PUJJO_EXPLICIT_IPC4_FIRMWARE_REVIEWED)
+#endif
+#if defined(PUJJO_PARENT_STAGING_ONLY) || (defined(PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT) && defined(PUJJO_EXPLICIT_IPC4_FIRMWARE_REVIEWED))
 #include <bcrypt.h>
 #endif
 void SofLogBreadcrumb(const char* text);
@@ -48,7 +52,9 @@ void SofLogBreadcrumb(const char* text);
 #endif
 #include "Loader.h"
 #include "Hw.h"
+#ifndef PUJJO_PARENT_STAGING_ONLY
 #include "Ipc.h"
+#endif
 #include "PujjoDmaPlan.h"
 #include "PujjoIpc4Protocol.h"
 
@@ -168,6 +174,8 @@ SofParseFirmwareImage(
 #ifdef _KERNEL_MODE
 
 #define SOF_ADLN_IPC4_IMAGE_BYTES 707036u
+
+#ifndef PUJJO_PARENT_STAGING_ONLY
 
 /**
  * @brief Reads a complete firmware file from the filesystem into non-paged kernel pool.
@@ -405,16 +413,9 @@ BOOLEAN SofConfirmDmaDetached(PSOF_DEVICE_CONTEXT Ctx, ULONG Slot)
     }
 }
 
-/* Driver-owned page backing, separate from HAL mapping ownership. This
- * primitive is valid for unpublished or verified-detached buffers. It
- * does not establish that an IOVA remains reserved after surprise removal. */
-typedef struct _SOF_MDL_DMA_BUFFER {
-    PMDL Pages;
-    PVOID SystemAddress;
-    PHYSICAL_ADDRESS LogicalAddress;
-    ULONG MappedBytes;
-    BOOLEAN MappingCreated;
-} SOF_MDL_DMA_BUFFER;
+#endif /* !PUJJO_PARENT_STAGING_ONLY */
+
+#include "PujjoMdlDma.h"
 
 static VOID SofReleaseUnpublishedMdlDma(PDMA_ADAPTER Adapter, SOF_MDL_DMA_BUFFER *Buffer)
 {
@@ -494,6 +495,7 @@ Failed:
     return status;
 }
 
+#ifndef PUJJO_PARENT_STAGING_ONLY
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
 /* One explicit WDM adapter per prepared ROM device generation. Acquire
  * at PASSIVE_LEVEL using the actual PCI PDO. The simplified target takes
@@ -1223,7 +1225,9 @@ SofConfigureCodeLoaderDma(
     return STATUS_SUCCESS;
 }
 
-#if defined(PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT) && defined(PUJJO_EXPLICIT_IPC4_FIRMWARE_REVIEWED)
+#endif /* !PUJJO_PARENT_STAGING_ONLY */
+
+#if defined(PUJJO_PARENT_STAGING_ONLY) || (defined(PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT) && defined(PUJJO_EXPLICIT_IPC4_FIRMWARE_REVIEWED))
 static NTSTATUS SofVerifyAdlNIpc4Candidate(PUCHAR Image, ULONG ImageBytes)
 {
     /* sof-bin v2.12.x/sof-ipc4-v2.12/adl-n/intel-signed/sof-adl-n.ri
@@ -1248,6 +1252,37 @@ static NTSTATUS SofVerifyAdlNIpc4Candidate(PUCHAR Image, ULONG ImageBytes)
 }
 #endif
 
+#ifdef PUJJO_PARENT_STAGING_ONLY
+/* Compile the V27 parser, pin and directional allocator into the PCI
+ * parent. No loader register, file, journal or boot code in this variant. */
+NTSTATUS PjMapPrivate(PDMA_ADAPTER adapter, ULONG bytes, BOOLEAN dma64,
+    BOOLEAN deviceWrites, SOF_MDL_DMA_BUFFER *buffer)
+{
+    return SofAllocateUnpublishedMdlDma(adapter, bytes, dma64,
+        deviceWrites ? CommonBufferHardwareAccessWriteOnly :
+                       CommonBufferHardwareAccessReadOnly, buffer);
+}
+
+VOID PjUnmapPrivate(PDMA_ADAPTER adapter, SOF_MDL_DMA_BUFFER *buffer)
+{
+    SofReleaseUnpublishedMdlDma(adapter, buffer);
+}
+
+NTSTATUS PjValidateImage(PUCHAR image, ULONG bytes, ULONG *offset, ULONG *length)
+{
+    SOF_FW_IMAGE_INFO info;
+    NTSTATUS status = SofVerifyAdlNIpc4Candidate(image, bytes);
+    if (status != STATUS_SUCCESS) return status;
+    status = SofParseFirmwareImage(image, bytes, &info);
+    if (status != STATUS_SUCCESS) return status;
+    if (info.MajorVersion != 2 || info.MinorVersion != 12 ||
+        info.HotfixVersion != 0 || info.BuildVersion != 1)
+        return STATUS_INVALID_IMAGE_FORMAT;
+    *offset = info.PayloadOffset;
+    *length = info.PayloadSize;
+    return STATUS_SUCCESS;
+}
+#else
 #ifdef PUJJO_DMIC_DMA_PREFLIGHT
 #if !defined(PUJJO_DSP_BOOT_DIAGNOSTIC) || !defined(PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT) || \
     !defined(PUJJO_EXPLICIT_IPC4_FIRMWARE_REVIEWED) || defined(PUJJO_DMIC_DETECTION_TEST) || \
@@ -3523,4 +3558,5 @@ dma_unconfirmed:
 #endif /* PUJJO_ENABLE_EXPERIMENTAL_DSP_BOOT */
 }
 
+#endif /* PUJJO_PARENT_STAGING_ONLY */
 #endif /* _KERNEL_MODE */

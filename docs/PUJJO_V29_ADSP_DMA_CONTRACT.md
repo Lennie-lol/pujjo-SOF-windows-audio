@@ -1,4 +1,6 @@
-# V29: parent-provider DMA contract, offline only
+# V29 parent DMA contract
+
+The findings below record the PR #38 baseline. See the [parent implementation and verification report](PUJJO_V29_PARENT.md) for the subsequent staging-only implementation, current limits and hardware commands.
 
 ## Physical V28 evidence (2026-12-12)
 
@@ -37,7 +39,7 @@ Source baseline: [CoolStar 1.0.6 tag commit 76dbc244](https://github.com/coolsta
 | Interrupt | [ADSP registration](https://github.com/coolstar/sklhdaudbus/blob/76dbc244c36645796df03c53ddc6122e059e2d62/sklhdaudbus/adsp.cpp#L62-L88) updates callback/context separately; [parent ISR](https://github.com/coolstar/sklhdaudbus/blob/76dbc244c36645796df03c53ddc6122e059e2d62/sklhdaudbus/hdac_controller.cpp#L374-L474) reads them. | Publish/unpublish pair under parent interrupt synchronization, drain ISR and any deferred work before child context release. Do not wait while holding the ISR lock. |
 | Stop/removal | Stop/reset helpers have no returned retirement proof. [ReleaseHardware](https://github.com/coolstar/sklhdaudbus/blob/76dbc244c36645796df03c53ddc6122e059e2d62/sklhdaudbus/fdo.cpp#L484-L676) frees shared DMA and unmaps BARs. | Revoke leases before teardown, prohibit BAR access after loss, keep requester mapping and backing valid until an accountable platform provider confirms retirement/containment. |
 
-## Proposed separate provider ABI (design, not implemented)
+## Requirements for a publish-capable provider
 
 Use a new GUID or explicitly negotiated v2 interface; keep existing v1 discovery intact. Do not infer proof from the v1 methods or use v1 fallback for boot. Provider owns the PCI requester and is the sole publisher of DMA addresses.
 
@@ -50,8 +52,6 @@ Use a new GUID or explicitly negotiated v2 interface; keep existing v1 discovery
 
 The executable specification in tests/test_v29_adsp_contract.py models these sequencing rules with synthetic evidence; it is not an implemented provider and cannot authorize boot. In particular it tests stale identities, incomplete proof, publication before RUN, sticky BAR loss, and duplicate release.
 
-## Admission status and next work
+## Admission status
 
-No safe retirement provider identified; **both physical firmware gates remain closed**. No kernel changes, new signed package, DMA operation, or firmware boot is proposed in this change. Preserve the installed CoolStar binary. A separate parent fork (with upstream license retained) would first need an offline resource ownership and callback rundown review, then a verified documented platform containment/retirement contract. Only after that can requester-correct mappings and a new ABI be implemented and the V27 IPC4 parser, ICCMAX and FW_READY logic integrated, with HDMI regression tests and separately authorized physical trials. A fork alone cannot manufacture the platform guarantee.
-
-Validation: the standalone Python contract tests are hardware-free. PowerShell classification fixtures are intended for a Windows/PowerShell runner; no DUT action is performed by that test. Full Windows CI, actual rollback script behavior and parent implementation remain outstanding.
+Both physical gates remain closed. The separate parent build now implements private staging and revocation. Its interface cannot publish mappings. The [implementation report](PUJJO_V29_PARENT.md) records the remaining retirement and HDMI requirements.

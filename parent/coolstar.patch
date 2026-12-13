@@ -1,0 +1,972 @@
+diff --git a/sklhdaudbus/adsp.cpp b/sklhdaudbus/adsp.cpp
+index 13d1d58..f06c466 100644
+--- a/sklhdaudbus/adsp.cpp
++++ b/sklhdaudbus/adsp.cpp
+@@ -68,9 +68,8 @@ NTSTATUS ADSPRegisterInterrupt(_In_ PVOID _context, _In_ PADSP_INTERRUPT_CALLBAC
+ 		return STATUS_NO_SUCH_DEVICE;
+ 	}
+ 
+-	devData->FdoContext->dspInterruptCallback = callback;
+-	devData->FdoContext->dspInterruptContext = callbackContext;
+-	return STATUS_SUCCESS;
++	if (!callback) return STATUS_INVALID_PARAMETER;
++	return PjLegacyInterrupt(devData->FdoContext, callback, callbackContext);
+ }
+ 
+ NTSTATUS ADSPUnregisterInterrupt(_In_ PVOID _context) {
+@@ -82,9 +81,7 @@ NTSTATUS ADSPUnregisterInterrupt(_In_ PVOID _context) {
+ 		return STATUS_NO_SUCH_DEVICE;
+ 	}
+ 
+-	devData->FdoContext->dspInterruptCallback = NULL;
+-	devData->FdoContext->dspInterruptContext = NULL;
+-	return STATUS_SUCCESS;
++	return PjLegacyInterrupt(devData->FdoContext, NULL, NULL);
+ }
+ 
+ NTSTATUS ADSPGetRenderStream(_In_ PVOID _context, HDAUDIO_STREAM_FORMAT StreamFormat, PHANDLE Handle, _Out_ UINT8* streamTag) {
+@@ -107,7 +104,7 @@ NTSTATUS ADSPGetRenderStream(_In_ PVOID _context, HDAUDIO_STREAM_FORMAT StreamFo
+ 	for (UINT32 i = 0; i < fdoContext->playbackStreams; i++) {
+ 		int tag = fdoContext->playbackIndexOff + i;
+ 		PHDAC_STREAM stream = &fdoContext->streams[tag];
+-		if (stream->PdoContext != NULL) {
++		if (stream->Reserved || stream->PdoContext != NULL) {
+ 			continue;
+ 		}
+ 
+@@ -158,7 +155,7 @@ NTSTATUS ADSPGetCaptureStream(_In_ PVOID _context, HDAUDIO_STREAM_FORMAT StreamF
+ 	for (UINT32 i = 0; i < fdoContext->captureStreams; i++) {
+ 		int tag = fdoContext->captureIndexOff + i;
+ 		PHDAC_STREAM stream = &fdoContext->streams[tag];
+-		if (stream->PdoContext != NULL) {
++		if (stream->Reserved || stream->PdoContext != NULL) {
+ 			continue;
+ 		}
+ 
+@@ -235,40 +232,13 @@ NTSTATUS ADSPPrepareDSP(
+ 	_In_ int NumBlocks,
+ 	_Out_ PVOID* bdlBuf
+ ) {
+-	PPDO_DEVICE_DATA devData = (PPDO_DEVICE_DATA)_context;
+-	if (!devData->FdoContext) {
+-		return STATUS_NO_SUCH_DEVICE;
+-	}
+-
+-	PHDAC_STREAM stream = (PHDAC_STREAM)Handle;
+-	if (!stream || stream->PdoContext != devData) {
+-		return STATUS_INVALID_HANDLE;
+-	}
+-
+-	WdfInterruptAcquireLock(devData->FdoContext->Interrupt);
+-
+-	if (stream->running) {
+-		WdfInterruptReleaseLock(devData->FdoContext->Interrupt);
+-		return STATUS_DEVICE_BUSY;
+-	}
+-
+-	WdfInterruptReleaseLock(devData->FdoContext->Interrupt);
+-
+-	stream->mdlBuf = NULL;
+-	stream->bufSz = ByteSize;
+-	stream->numBlocks = (UINT16)NumBlocks;
+-
+-	hdac_stream_reset(stream);
+-
+-	/* reset BDL address */
+-	stream_write32(stream, SD_BDLPL, 0);
+-	stream_write32(stream, SD_BDLPU, 0);
+-
+-	hdac_stream_setup(stream);
+-
+-	if (bdlBuf)
+-		*bdlBuf = stream->bdl;
+-	return STATUS_SUCCESS;
++	// No caller-built physical BDL fallback through v1.
++	UNREFERENCED_PARAMETER(_context);
++	UNREFERENCED_PARAMETER(Handle);
++	UNREFERENCED_PARAMETER(ByteSize);
++	UNREFERENCED_PARAMETER(NumBlocks);
++	if (bdlBuf) *bdlBuf = NULL;
++	return STATUS_NOT_SUPPORTED;
+ }
+ 
+ NTSTATUS ADSPCleanupDSP(_In_ PVOID _context, _In_ HANDLE Handle) {
+diff --git a/sklhdaudbus/buspdo.cpp b/sklhdaudbus/buspdo.cpp
+index b7769e2..bbaa416 100644
+--- a/sklhdaudbus/buspdo.cpp
++++ b/sklhdaudbus/buspdo.cpp
+@@ -512,6 +512,12 @@ Bus_CreatePdo(
+             &GUID_ADSP_BUS_INTERFACE,
+             NULL);
+         status = WdfDeviceAddQueryInterface(hChild, &qiConfig);
++        if (!NT_SUCCESS(status)) return status;
++
++        PJ_STAGE_INTERFACE stage = PjInterface(pdoData->FdoContext);
++        WDF_QUERY_INTERFACE_CONFIG_INIT(&qiConfig, &stage.Header,
++            &GUID_PUJJO_PRIVATE_STAGE, NULL);
++        status = WdfDeviceAddQueryInterface(hChild, &qiConfig);
+     }
+     else {
+         HDAUDIO_BUS_INTERFACE busInterface = HDA_BusInterface(pdoData);
+@@ -526,16 +532,7 @@ Bus_CreatePdo(
+             return status;
+         }
+ 
+-        HDAUDIO_BUS_INTERFACE_BDL busInterfaceBDL = HDA_BusInterfaceBDL(pdoData);
+-        WDF_QUERY_INTERFACE_CONFIG_INIT(&qiConfig,
+-            (PINTERFACE)&busInterfaceBDL,
+-            &GUID_HDAUDIO_BUS_INTERFACE_BDL,
+-            NULL);
+-        status = WdfDeviceAddQueryInterface(hChild, &qiConfig);
+-        if (!NT_SUCCESS(status)) {
+-            return status;
+-        }
+-
++        // No externally populated BDLs in this fork.
+         HDAUDIO_BUS_INTERFACE_V2 busInterface2 = HDA_BusInterfaceV2(pdoData);
+         WDF_QUERY_INTERFACE_CONFIG_INIT(&qiConfig,
+             (PINTERFACE)&busInterface2,
+diff --git a/sklhdaudbus/driver.h b/sklhdaudbus/driver.h
+index b025c3d..5c8fb8f 100644
+--- a/sklhdaudbus/driver.h
++++ b/sklhdaudbus/driver.h
+@@ -57,7 +57,6 @@ NTSTATUS HDA_WaitForTransfer(
+ HDAUDIO_BUS_INTERFACE HDA_BusInterface(PVOID Context);
+ HDAUDIO_BUS_INTERFACE_V2 HDA_BusInterfaceV2(PVOID Context);
+ HDAUDIO_BUS_INTERFACE_V3 HDA_BusInterfaceV3(PVOID Context);
+-HDAUDIO_BUS_INTERFACE_BDL HDA_BusInterfaceBDL(PVOID Context);
+ 
+ #define IS_BXT(ven, dev) (ven == VEN_INTEL && dev == 0x5a98)
+ 
+@@ -89,10 +88,12 @@ static inline void udelay(LONG usec) {
+ #define SklHdAudBusDebugLevel 100
+ #define SklHdAudBusDebugCategories (DBG_INIT | DBG_PNP | DBG_IOCTL)
+ 
++static inline bool SklLogEnabled(ULONG level, ULONG category) {
++    return SklHdAudBusDebugLevel >= level && (SklHdAudBusDebugCategories & category);
++}
++
+ #define SklHdAudBusPrint(dbglevel, dbgcategory, fmt, ...) {          \
+-    if (SklHdAudBusDebugLevel >= dbglevel &&                         \
+-        (SklHdAudBusDebugCategories & dbgcategory))                 \
+-		    {                                                           \
++    if (SklLogEnabled(dbglevel, dbgcategory)) {                     \
+         DbgPrint(DRIVERNAME);                                   \
+         DbgPrint(fmt, ##__VA_ARGS__);                             \
+ 		    }                                                           \
+diff --git a/sklhdaudbus/fdo.cpp b/sklhdaudbus/fdo.cpp
+index 4c4e4ad..3bf45ab 100644
+--- a/sklhdaudbus/fdo.cpp
++++ b/sklhdaudbus/fdo.cpp
+@@ -9,6 +9,17 @@ EVT_WDF_DEVICE_D0_ENTRY_POST_INTERRUPTS_ENABLED Fdo_EvtDeviceD0EntryPostInterrup
+ EVT_WDF_DEVICE_D0_EXIT Fdo_EvtDeviceD0Exit;
+ EVT_WDF_DEVICE_SELF_MANAGED_IO_INIT Fdo_EvtDeviceSelfManagedIoInit;
+ 
++static VOID NTAPI PjSurprise(WDFDEVICE device)
++{
++    PjRevoke(Fdo_GetContext(device), TRUE);
++}
++
++static NTSTATUS NTAPI PjBeforeDisable(WDFDEVICE device, WDF_POWER_DEVICE_STATE)
++{
++    PjRevoke(Fdo_GetContext(device), FALSE);
++    return STATUS_SUCCESS;
++}
++
+ void CheckHDAGraphicsRegistryKeys(PFDO_CONTEXT fdoCtx);
+ 
+ NTSTATUS
+@@ -45,6 +56,8 @@ Fdo_Create(
+     pnpPowerCallbacks.EvtDeviceReleaseHardware = Fdo_EvtDeviceReleaseHardware;
+     pnpPowerCallbacks.EvtDeviceD0Entry = Fdo_EvtDeviceD0Entry;
+     pnpPowerCallbacks.EvtDeviceD0EntryPostInterruptsEnabled = Fdo_EvtDeviceD0EntryPostInterrupts;
++    pnpPowerCallbacks.EvtDeviceSurpriseRemoval = PjSurprise;
++    pnpPowerCallbacks.EvtDeviceD0ExitPreInterruptsDisabled = PjBeforeDisable;
+     pnpPowerCallbacks.EvtDeviceD0Exit = Fdo_EvtDeviceD0Exit;
+     pnpPowerCallbacks.EvtDeviceSelfManagedIoInit = Fdo_EvtDeviceSelfManagedIoInit;
+     WdfDeviceInitSetPnpPowerEventCallbacks(DeviceInit, &pnpPowerCallbacks);
+@@ -129,6 +142,7 @@ Fdo_Create(
+ 
+     fdoCtx = Fdo_GetContext(wdfDevice);
+     fdoCtx->WdfDevice = wdfDevice;
++    KeInitializeMutex(&fdoCtx->Parent.Lifecycle, 0);
+ 
+     status = Fdo_Initialize(fdoCtx);
+     if (!NT_SUCCESS(status))
+@@ -227,11 +241,13 @@ Fdo_EvtDevicePrepareHardware(
+     SklHdAudBusPrint(DEBUG_LEVEL_INFO, DBG_INIT,
+         "%s\n", __func__);
+ 
+-    status = WdfFdoQueryForInterface(Device, &GUID_BUS_INTERFACE_STANDARD, (PINTERFACE)&fdoCtx->BusInterface, sizeof(BUS_INTERFACE_STANDARD), 1, NULL);
++    BUS_INTERFACE_STANDARD bus = {};
++    status = WdfFdoQueryForInterface(Device, &GUID_BUS_INTERFACE_STANDARD, (PINTERFACE)&bus, sizeof(bus), 1, NULL);
+     if (!NT_SUCCESS(status)) {
+         return status;
+     }
+ 
++    fdoCtx->BusInterface = bus;
+     for (ULONG i = 0; i < resourceCount; i++)
+     {
+         PCM_PARTIAL_RESOURCE_DESCRIPTOR pDescriptor;
+@@ -275,9 +291,18 @@ Fdo_EvtDevicePrepareHardware(
+         return status;
+     }
+ 
+-    fdoCtx->BusInterface.GetBusData(fdoCtx->BusInterface.Context, PCI_WHICHSPACE_CONFIG, &fdoCtx->venId, FIELD_OFFSET(PCI_COMMON_HEADER, VendorID), sizeof(UINT16));
+-    fdoCtx->BusInterface.GetBusData(fdoCtx->BusInterface.Context, PCI_WHICHSPACE_CONFIG, &fdoCtx->devId, FIELD_OFFSET(PCI_COMMON_HEADER, DeviceID), sizeof(UINT16));
+-    fdoCtx->BusInterface.GetBusData(fdoCtx->BusInterface.Context, PCI_WHICHSPACE_CONFIG, &fdoCtx->revId, FIELD_OFFSET(PCI_COMMON_HEADER, RevisionID), sizeof(UINT8));
++    PCI_COMMON_CONFIG pci = {};
++    if (fdoCtx->BusInterface.GetBusData(fdoCtx->BusInterface.Context,
++        PCI_WHICHSPACE_CONFIG, &pci, 0, PCI_COMMON_HDR_LENGTH) != PCI_COMMON_HDR_LENGTH)
++        return STATUS_DEVICE_CONFIGURATION_ERROR;
++    fdoCtx->venId = pci.VendorID;
++    fdoCtx->devId = pci.DeviceID;
++    fdoCtx->revId = pci.RevisionID;
++
++    if (fdoCtx->venId != VEN_INTEL || fdoCtx->devId != 0x54c8 ||
++        fdoCtx->m_BAR0.Len != 0x4000 || !fdoCtx->m_BAR4.Base.Base ||
++        fdoCtx->m_BAR4.Len != 0x100000 || fdoCtx->Parent.Lost)
++        return STATUS_DEVICE_CONFIGURATION_ERROR;
+ 
+     //mlcap & lctl (hda_intel_init_chip)
+     if (fdoCtx->venId == VEN_INTEL) {
+@@ -293,6 +318,8 @@ Fdo_EvtDevicePrepareHardware(
+ 
+         /* Lets walk the linked capabilities list */
+         do {
++            if (offset > fdoCtx->m_BAR0.Len - sizeof(UINT32) || (offset & 3))
++                return STATUS_DEVICE_CONFIGURATION_ERROR;
+             cur_cap = read32(fdoCtx->m_BAR0.Base.baseptr + offset);
+ 
+             SklHdAudBusPrint(DEBUG_LEVEL_INFO, DBG_INIT,
+@@ -370,22 +397,8 @@ Fdo_EvtDevicePrepareHardware(
+         return STATUS_NO_MEMORY;
+     }
+ 
+-    PHYSICAL_ADDRESS maxAddr;
+-    maxAddr.QuadPart = fdoCtx->is64BitOK ? MAXULONG64 : MAXULONG32;
+-
+-    fdoCtx->posbuf = MmAllocateContiguousMemory(PAGE_SIZE, maxAddr);
+-    if (!fdoCtx->posbuf) {
+-        return STATUS_NO_MEMORY;
+-    }
+-
+-    RtlZeroMemory(fdoCtx->posbuf, PAGE_SIZE);
+-
+-    fdoCtx->rb = (UINT8 *)MmAllocateContiguousMemory(PAGE_SIZE, maxAddr);
+-    if (!fdoCtx->rb) {
+-        return STATUS_NO_MEMORY;
+-    }
+-
+-    RtlZeroMemory(fdoCtx->rb, PAGE_SIZE);
++    status = PjPrepare(fdoCtx);
++    if (status != STATUS_SUCCESS) return status;
+ 
+     //Init Streams
+     {
+@@ -424,10 +437,6 @@ Fdo_EvtDevicePrepareHardware(
+                     stream->spib_addr = fdoCtx->spbcap + HDA_SPB_BASE + (HDA_SPB_INTERVAL * idx) + HDA_SPB_SPIB;
+                 }
+ 
+-                stream->bdl = (PHDAC_BDLENTRY)MmAllocateContiguousMemory(BDL_SIZE, maxAddr);
+-                if (stream->bdl) {
+-                    RtlZeroMemory(stream->bdl, BDL_SIZE);
+-                }
+             }
+ 
+             SklHdAudBusPrint(DEBUG_LEVEL_INFO, DBG_INIT,
+@@ -469,6 +478,7 @@ Fdo_EvtDevicePrepareHardware(
+         NTSTATUS status2 = GetSOFTplg(Device, &sofTplg);
+         if (NT_SUCCESS(status2) && sofTplg.magic == SOFTPLG_MAGIC) {
+             fdoCtx->sofTplg = ExAllocatePoolUninitialized(NonPagedPool, sofTplg.length, SKLHDAUDBUS_POOL_TAG);
++            if (!fdoCtx->sofTplg) return STATUS_NO_MEMORY;
+             RtlCopyMemory(fdoCtx->sofTplg, &sofTplg, sofTplg.length);
+             fdoCtx->sofTplgSz = sofTplg.length;
+         }
+@@ -495,6 +505,13 @@ Fdo_EvtDeviceReleaseHardware(
+     SklHdAudBusPrint(DEBUG_LEVEL_INFO, DBG_INIT,
+         "%s\n", __func__);
+ 
++    PjRevoke(fdoCtx, FALSE);
++
++    if (fdoCtx->GraphicsNotificationHandle) {
++        IoUnregisterPlugPlayNotificationEx(fdoCtx->GraphicsNotificationHandle);
++        fdoCtx->GraphicsNotificationHandle = NULL;
++    }
++
+     if (fdoCtx->GraphicsDevicesCollection) {
+         for (ULONG i = 0; i < WdfCollectionGetCount(fdoCtx->GraphicsDevicesCollection); i++) {
+             WDFIOTARGET ioTarget = (WDFIOTARGET)WdfCollectionGetItem(fdoCtx->GraphicsDevicesCollection, i);
+@@ -509,9 +526,8 @@ Fdo_EvtDeviceReleaseHardware(
+         }
+     }
+ 
+-    if (fdoCtx->GraphicsNotificationHandle) {
+-        IoUnregisterPlugPlayNotification(fdoCtx->GraphicsNotificationHandle);
+-    }
++    NTSTATUS release = PjReleaseHardware(fdoCtx);
++    if (release != STATUS_SUCCESS) return release;
+ 
+     if (fdoCtx->nhlt) {
+         MmUnmapIoSpace(fdoCtx->nhlt, fdoCtx->nhltSz);
+@@ -521,21 +537,15 @@ Fdo_EvtDeviceReleaseHardware(
+     if (fdoCtx->sofTplg)
+         ExFreePoolWithTag(fdoCtx->sofTplg, SKLHDAUDBUS_POOL_TAG);
+ 
+-    if (fdoCtx->posbuf)
+-        MmFreeContiguousMemory(fdoCtx->posbuf);
+-    if (fdoCtx->rb)
+-        MmFreeContiguousMemory(fdoCtx->rb);
+-
++    fdoCtx->sofTplg = NULL;
++    fdoCtx->mlcap = fdoCtx->ppcap = fdoCtx->spbcap = NULL;
+     if (fdoCtx->streams) {
+-        for (UINT32 i = 0; i < fdoCtx->numStreams; i++) {
+-            PHDAC_STREAM stream = &fdoCtx->streams[i];
+-            if (stream->bdl) {
+-                MmFreeContiguousMemory(stream->bdl);
+-                stream->bdl = NULL;
+-            }
+-        }
+-
+         ExFreePoolWithTag(fdoCtx->streams, SKLHDAUDBUS_POOL_TAG);
++        fdoCtx->streams = NULL;
++    }
++    if (fdoCtx->BusInterface.InterfaceDereference) {
++        fdoCtx->BusInterface.InterfaceDereference(fdoCtx->BusInterface.Context);
++        RtlZeroMemory(&fdoCtx->BusInterface, sizeof(fdoCtx->BusInterface));
+     }
+ 
+     if (fdoCtx->m_BAR0.Base.Base) {
+@@ -569,7 +579,8 @@ Fdo_EvtDeviceD0Entry(
+     SklHdAudBusPrint(DEBUG_LEVEL_INFO, DBG_INIT,
+         "%s\n", __func__);
+ 
+-    status = STATUS_SUCCESS;
++    status = PjControllerAdmission(fdoCtx);
++    if (status != STATUS_SUCCESS) return status;
+ 
+     if (fdoCtx->venId == VEN_INTEL) {
+         UINT32 val;
+@@ -650,7 +661,7 @@ Fdo_EvtDeviceD0EntryPostInterrupts(
+     }
+ #endif
+ 
+-    return status;
++    return PjOnline(fdoCtx);
+ }
+ 
+ NTSTATUS
+@@ -667,6 +678,7 @@ Fdo_EvtDeviceD0Exit(
+ 
+     fdoCtx = Fdo_GetContext(Device);
+ 
++    if (fdoCtx->Parent.Lost || !fdoCtx->ControllerEnabled) return STATUS_SUCCESS;
+     status = StopHDAController(fdoCtx);
+ 
+     SklHdAudBusPrint(DEBUG_LEVEL_INFO, DBG_INIT,
+@@ -808,7 +820,6 @@ Fdo_EvtDeviceSelfManagedIoInit(
+     }
+ #endif
+ 
+-    fdoCtx->dspInterruptCallback = NULL;
+     if (fdoCtx->m_BAR4.Base.Base) { //Populate ADSP if present
+         PDO_IDENTIFICATION_DESCRIPTION description;
+         //
+diff --git a/sklhdaudbus/fdo.h b/sklhdaudbus/fdo.h
+index 38d9710..d740a65 100644
+--- a/sklhdaudbus/fdo.h
++++ b/sklhdaudbus/fdo.h
+@@ -12,6 +12,7 @@ typedef struct _PCI_BAR {
+ } PCI_BAR, * PPCI_BAR;
+ 
+ #include "adsp.h"
++#include "PujjoParent.h"
+ 
+ #define HDA_UNSOL_QUEUE_SIZE	64
+ #define MAX_NOTIF_EVENTS 16
+@@ -44,6 +45,8 @@ typedef struct _HDAC_STREAM {
+     struct _FDO_CONTEXT* FdoContext;
+     struct _PDO_DEVICE_DATA* PdoContext;
+ 
++    BOOLEAN Reserved;
++    SOF_MDL_DMA_BUFFER Descriptor, Audio;
+     PMDL mdlBuf;
+     UINT32* posbuf;
+ 
+@@ -164,7 +167,7 @@ typedef struct _FDO_CONTEXT
+     HDAC_RB rirb;
+     BOOL processRirb;
+ 
+-    UINT8 *rb; //CORB and RIRB buffers
++    PJ_PARENT Parent;
+     PVOID posbuf;
+ } FDO_CONTEXT, * PFDO_CONTEXT;
+ 
+diff --git a/sklhdaudbus/hdac_controller.cpp b/sklhdaudbus/hdac_controller.cpp
+index 87a1535..5cb8ebe 100644
+--- a/sklhdaudbus/hdac_controller.cpp
++++ b/sklhdaudbus/hdac_controller.cpp
+@@ -108,8 +108,8 @@ void HDAInitCorb(PFDO_CONTEXT fdoCtx) {
+ 	hda_write8(fdoCtx, CORBSIZE, 0x02);
+ 
+ 	//Setup CORB address
+-	fdoCtx->corb.buf = (UINT32*)fdoCtx->rb;
+-	fdoCtx->corb.addr = MmGetPhysicalAddress(fdoCtx->corb.buf);
++	fdoCtx->corb.buf = (UINT32*)fdoCtx->Parent.Corb.SystemAddress;
++	fdoCtx->corb.addr = fdoCtx->Parent.Corb.LogicalAddress;
+ 	hda_write32(fdoCtx, CORBLBASE, fdoCtx->corb.addr.LowPart);
+ 	hda_write32(fdoCtx, CORBUBASE, fdoCtx->corb.addr.HighPart);
+ 
+@@ -128,8 +128,8 @@ void HDAInitRirb(PFDO_CONTEXT fdoCtx) {
+ 	hda_write8(fdoCtx, RIRBSIZE, 0x02);
+ 
+ 	//Setup RIRB address
+-	fdoCtx->rirb.buf = (UINT32*)(fdoCtx->rb + 0x800);
+-	fdoCtx->rirb.addr = MmGetPhysicalAddress(fdoCtx->rirb.buf);
++	fdoCtx->rirb.buf = (UINT32*)fdoCtx->Parent.Rirb.SystemAddress;
++	fdoCtx->rirb.addr = fdoCtx->Parent.Rirb.LogicalAddress;
+ 	RtlZeroMemory(fdoCtx->rirb.cmds, sizeof(fdoCtx->rirb.cmds));
+ 	hda_write32(fdoCtx, RIRBLBASE, fdoCtx->rirb.addr.LowPart);
+ 	hda_write32(fdoCtx, RIRBUBASE, fdoCtx->rirb.addr.HighPart);
+@@ -169,6 +169,9 @@ NTSTATUS StartHDAController(PFDO_CONTEXT fdoCtx) {
+ 	//Clear STATESTS
+ 	hda_write16(fdoCtx, STATESTS, STATESTS_INT_MASK);
+ 
++	// Exposure starts before CORBLBASE, independent of RUN.
++	fdoCtx->Parent.Exposed = TRUE;
++	KeMemoryBarrier();
+ 	HDAInitCorb(fdoCtx);
+ 	HDAInitRirb(fdoCtx);
+ 
+@@ -181,7 +184,7 @@ NTSTATUS StartHDAController(PFDO_CONTEXT fdoCtx) {
+ 
+ 	{
+ 	//Program position buffer
+-	PHYSICAL_ADDRESS posbufAddr = MmGetPhysicalAddress(fdoCtx->posbuf);
++	PHYSICAL_ADDRESS posbufAddr = fdoCtx->Parent.Position.LogicalAddress;
+ 	hda_write32(fdoCtx, DPLBASE, posbufAddr.LowPart);
+ 	hda_write32(fdoCtx, DPUBASE, posbufAddr.HighPart);
+ 	}
+@@ -353,7 +356,7 @@ int hda_stream_interrupt(PFDO_CONTEXT fdoCtx, unsigned int status) {
+ 
+ 	for (UINT32 i = 0; i < fdoCtx->numStreams; i++) {
+ 		PHDAC_STREAM stream = &fdoCtx->streams[i];
+-		if (status & stream->int_sta_mask) {
++		if (!stream->Reserved && (status & stream->int_sta_mask)) {
+ 			sd_status = stream_read8(stream, SD_STS);
+ 			stream_write8(stream, SD_STS, SD_INT_MASK);
+ 			handled |= 1 << stream->idx;
+@@ -383,6 +386,7 @@ hda_interrupt(
+ 
+ 	BOOLEAN handled = FALSE;
+ 
++	if (fdoCtx->Parent.Lost) return FALSE;
+ 	if (fdoCtx->dspInterruptCallback) {
+ 		handled = (BOOLEAN)fdoCtx->dspInterruptCallback(fdoCtx->dspInterruptContext);
+ 	}
+@@ -423,6 +427,7 @@ hda_dpc(
+ 	WDFDEVICE Device = WdfInterruptGetDevice(Interrupt);
+ 	PFDO_CONTEXT fdoCtx = Fdo_GetContext(Device);
+ 
++	if (fdoCtx->Parent.Lost) return;
+ 	for (UINT32 i = 0; i < fdoCtx->numStreams; i++) {
+ 		PHDAC_STREAM stream = &fdoCtx->streams[i];
+ 		if (stream->irqReceived) {
+diff --git a/sklhdaudbus/hdac_stream.cpp b/sklhdaudbus/hdac_stream.cpp
+index 6828068..4b946b5 100644
+--- a/sklhdaudbus/hdac_stream.cpp
++++ b/sklhdaudbus/hdac_stream.cpp
+@@ -1,6 +1,8 @@
+ #include "driver.h"
+ 
+ void hdac_stream_start(PHDAC_STREAM stream) {
++	if (stream->Reserved || !stream->Audio.MappingCreated ||
++		!stream->FdoContext->Parent.Exposed || stream->FdoContext->Parent.Lost) return;
+ 	hda_read32(stream->FdoContext, WALLCLK);
+ 
+ 	/* enable SIE */
+@@ -134,6 +136,8 @@ UINT16 hdac_format(PHDAC_STREAM stream) {
+ }
+ 
+ void hdac_stream_setup(PHDAC_STREAM stream) {
++	if (stream->Reserved || !stream->Audio.MappingCreated ||
++		!stream->FdoContext->Parent.Exposed || stream->FdoContext->Parent.Lost) return;
+ 	/* make sure the run bit is zero for SD */
+ 	hdac_stream_clear(stream);
+ 
+@@ -157,14 +161,14 @@ void hdac_stream_setup(PHDAC_STREAM stream) {
+ 
+ 	/* program the BDL address */
+ 	/* lower BDL address */
+-	PHYSICAL_ADDRESS bdlAddr = MmGetPhysicalAddress(stream->bdl);
++	PHYSICAL_ADDRESS bdlAddr = stream->Descriptor.LogicalAddress;
+ 	stream_write32(stream, SD_BDLPL, bdlAddr.LowPart);
+ 	/* upper BDL address */
+ 	stream_write32(stream, SD_BDLPU, bdlAddr.HighPart);
+ 
+ 	//Enable position buffer
+ 	if (!(hda_read32(stream->FdoContext, DPLBASE) & HDA_DPLBASE_ENABLE)){
+-		PHYSICAL_ADDRESS posbufAddr = MmGetPhysicalAddress(stream->FdoContext->posbuf);
++		PHYSICAL_ADDRESS posbufAddr = stream->FdoContext->Parent.Position.LogicalAddress;
+ 		hda_write32(stream->FdoContext, DPLBASE, posbufAddr.LowPart | HDA_DPLBASE_ENABLE);
+ 	}
+ 
+diff --git a/sklhdaudbus/hdaudio.cpp b/sklhdaudbus/hdaudio.cpp
+index 7fb4b1a..c69d47d 100644
+--- a/sklhdaudbus/hdaudio.cpp
++++ b/sklhdaudbus/hdaudio.cpp
+@@ -176,7 +176,7 @@ HDA_AllocateCaptureDmaEngine(
+ 	for (UINT32 i = 0; i < fdoContext->captureStreams; i++) {
+ 		int tag = fdoContext->captureIndexOff + i;
+ 		PHDAC_STREAM stream = &fdoContext->streams[tag];
+-		if (stream->PdoContext != NULL) {
++		if (stream->Reserved || stream->PdoContext != NULL) {
+ 			continue;
+ 		}
+ 
+@@ -227,7 +227,7 @@ HDA_AllocateRenderDmaEngine(
+ 	for (UINT32 i = 0; i < fdoContext->playbackStreams; i++) {
+ 		int tag = fdoContext->playbackIndexOff + i;
+ 		PHDAC_STREAM stream = &fdoContext->streams[tag];
+-		if (stream->PdoContext != NULL) {
++		if (stream->Reserved || stream->PdoContext != NULL) {
+ 			continue;
+ 		}
+ 
+@@ -318,6 +318,10 @@ HDA_FreeDmaEngine(
+ 		return STATUS_INVALID_DEVICE_REQUEST;
+ 	}
+ 
++	if (stream->Audio.Pages || stream->Reserved) {
++		WdfInterruptReleaseLock(devData->FdoContext->Interrupt);
++		return STATUS_DEVICE_BUSY;
++	}
+ 	stream->PdoContext = NULL;
+ 	WdfInterruptReleaseLock(devData->FdoContext->Interrupt);
+ 
+@@ -559,112 +563,12 @@ HDA_AllocateDmaBufferWithNotification(
+ 		return STATUS_INVALID_DEVICE_REQUEST;
+ 	}
+ 
+-	PHYSICAL_ADDRESS zeroAddr;
+-	zeroAddr.QuadPart = 0;
+-	PHYSICAL_ADDRESS maxAddr;
+-	maxAddr.QuadPart = devData->FdoContext->is64BitOK ? MAXULONG64 : MAXULONG32;
+-
+-	UINT32 allocSize = (UINT32)RequestedBufferSize;
+-	UINT32 allocOffset = 0;
+-	UINT32 halfSize = 0;
+-	if (NotificationCount == 2) {
+-		halfSize = (UINT32)RequestedBufferSize / 2;
+-		allocOffset = PAGE_SIZE - (halfSize % PAGE_SIZE);
+-		allocSize = (UINT32)RequestedBufferSize + allocOffset;
+-	}
+-
+-	PMDL mdl = MmAllocatePagesForMdl(zeroAddr, maxAddr, zeroAddr, allocSize);
+-	if (!mdl) {
+-		return STATUS_NO_MEMORY;
+-	}
+-
+-	WdfInterruptAcquireLock(devData->FdoContext->Interrupt);
+-	stream->mdlBuf = mdl;
+-	stream->bufSz = (UINT32)RequestedBufferSize;
+-
+-	*BufferMdl = mdl;
++	NTSTATUS status = PjCodecBuffer(stream, NotificationCount, RequestedBufferSize);
++	if (status != STATUS_SUCCESS) return status;
++	*BufferMdl = stream->mdlBuf;
+ 	*AllocatedBufferSize = RequestedBufferSize;
+-	*OffsetFromFirstPage = allocOffset;
++	*OffsetFromFirstPage = 0;
+ 	*StreamId = stream->streamTag;
+-
+-	{
+-		UINT16 numBlocks = 0;
+-		UINT16 pageNum = 0;
+-
+-		//Set up the BDL
+-		PHDAC_BDLENTRY bdl = stream->bdl;
+-		UINT32 size = (UINT32)RequestedBufferSize;
+-
+-		PPFN_NUMBER pfnArray = MmGetMdlPfnArray(mdl);
+-		UINT32 offset = allocOffset;
+-		while (halfSize > 0) {
+-			if (numBlocks > HDA_MAX_BDL_ENTRIES) {
+-				SklHdAudBusPrint(DEBUG_LEVEL_ERROR, DBG_IOCTL, "%s Too many BDL entries!\n", __func__);
+-				numBlocks = HDA_MAX_BDL_ENTRIES;
+-				break;
+-			}
+-
+-			UINT32 pageOff = offset % PAGE_SIZE;
+-			UINT32 chunk = (pageOff == 0) ? PAGE_SIZE : (PAGE_SIZE - pageOff);
+-			if (halfSize < chunk)
+-				chunk = halfSize;
+-
+-			PFN_NUMBER pfn = pfnArray[pageNum];
+-			PHYSICAL_ADDRESS addr = { 0 };
+-			addr.QuadPart = pfn << PAGE_SHIFT;
+-
+-			bdl->lowAddr = addr.LowPart + pageOff;
+-			bdl->highAddr = addr.HighPart;
+-			bdl->len = chunk;
+-
+-			halfSize -= chunk;
+-			size -= chunk;
+-
+-			//Program interrupt for when buffer is halfway
+-			bdl->ioc = (halfSize > 0) ? 0 : 1;
+-			bdl++;
+-			numBlocks++;
+-			offset += chunk;
+-			if ((offset % PAGE_SIZE) == 0)
+-				pageNum++; //Only increment page num if we go past page boundary
+-		}
+-
+-		while (size > 0) {
+-			if (numBlocks > HDA_MAX_BDL_ENTRIES) {
+-				SklHdAudBusPrint(DEBUG_LEVEL_ERROR, DBG_IOCTL, "%s Too many BDL entries!\n", __func__);
+-				numBlocks = HDA_MAX_BDL_ENTRIES;
+-				break;
+-			}
+-
+-			UINT32 pageOff = offset % PAGE_SIZE;
+-			UINT32 chunk = (pageOff == 0) ? PAGE_SIZE : (PAGE_SIZE - pageOff);
+-			if (size < chunk)
+-				chunk = size;
+-
+-			PFN_NUMBER pfn = pfnArray[pageNum];
+-			PHYSICAL_ADDRESS addr = { 0 };
+-			addr.QuadPart = pfn << PAGE_SHIFT;
+-			bdl->lowAddr = addr.LowPart + pageOff;
+-			bdl->highAddr = addr.HighPart;
+-			bdl->len = chunk;
+-
+-			size -= chunk;
+-			//Program interrupt for when buffer ends
+-			bdl->ioc = (size > 0) ? 0 : 1;
+-			bdl++;
+-			numBlocks++;
+-			offset += chunk;
+-			if ((offset % PAGE_SIZE) == 0)
+-				pageNum++; //Only increment page num if we go past page boundary
+-		}
+-		stream->numBlocks = numBlocks;
+-	}
+-
+-	WdfInterruptReleaseLock(devData->FdoContext->Interrupt);
+-
+-	hdac_stream_reset(stream);
+-	hdac_stream_setup(stream);
+-
+ 	*FifoSize = stream->fifoSize;
+ 	return STATUS_SUCCESS;
+ }
+@@ -677,8 +581,6 @@ HDA_FreeDmaBufferWithNotification(
+ 	_In_ PMDL BufferMdl,
+ 	_In_ SIZE_T BufferSize
+ ) {
+-	UNREFERENCED_PARAMETER(BufferMdl);
+-	UNREFERENCED_PARAMETER(BufferSize);
+ 
+ 	if (KeGetCurrentIrql() > PASSIVE_LEVEL) {
+ 		return STATUS_UNSUCCESSFUL;
+@@ -702,21 +604,7 @@ HDA_FreeDmaBufferWithNotification(
+ 		return STATUS_INVALID_DEVICE_REQUEST;
+ 	}
+ 
+-	WdfInterruptAcquireLock(devData->FdoContext->Interrupt);
+-
+-	stream_write32(stream, SD_BDLPL, 0);
+-	stream_write32(stream, SD_BDLPU, 0);
+-	stream_write32(stream, SD_CTL, 0);
+-
+-	PMDL mdl = stream->mdlBuf;
+-	stream->mdlBuf = NULL;
+-
+-	WdfInterruptReleaseLock(devData->FdoContext->Interrupt);
+-
+-	MmFreePagesFromMdl(mdl);
+-	ExFreePool(mdl);
+-
+-	return STATUS_SUCCESS;
++	return PjFreeCodecBuffer(stream, BufferMdl, BufferSize);
+ }
+ 
+ NTSTATUS
+@@ -887,171 +775,6 @@ HDA_UnregisterNotificationCallback(
+ 	return registered ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+ }
+ 
+-NTSTATUS
+-NTAPI
+-HDA_SetupDmaEngineWithBdl(
+-	_In_ PVOID _context,
+-	_In_ HANDLE Handle,
+-	_In_ ULONG BufferLength,
+-	_In_ ULONG Lvi,
+-	_In_ PHDAUDIO_BDL_ISR Isr,
+-	_In_ PVOID Context,
+-	_Out_ PUCHAR StreamId,
+-	_Out_ PULONG FifoSize)
+-{
+-	if (KeGetCurrentIrql() > PASSIVE_LEVEL) {
+-		return STATUS_UNSUCCESSFUL;
+-	}
+-
+-	PPDO_DEVICE_DATA devData = (PPDO_DEVICE_DATA)_context;
+-	if (!devData->FdoContext) {
+-		return STATUS_NO_SUCH_DEVICE;
+-	}
+-
+-	PHDAC_STREAM stream = (PHDAC_STREAM)Handle;
+-	if (stream->PdoContext != devData) {
+-		return STATUS_INVALID_HANDLE;
+-	}
+-
+-	if (stream->running) {
+-		return STATUS_INVALID_DEVICE_REQUEST;
+-	}
+-
+-	if (!stream->bdl) {
+-		return STATUS_INVALID_DEVICE_REQUEST;
+-	}
+-
+-	if (!stream->dmaBuf) {
+-		return STATUS_INVALID_DEVICE_REQUEST;
+-	}
+-
+-	WdfInterruptAcquireLock(devData->FdoContext->Interrupt);
+-
+-	stream->bufSz = BufferLength;
+-	stream->numBlocks = (UINT16)Lvi;
+-
+-	RtlZeroMemory(&stream->isr, sizeof(HDAC_ISR_CALLBACK));
+-	stream->isr.IOC = TRUE;
+-	stream->isr.IsrCallback = Isr;
+-	stream->isr.CallbackContext = Context;
+-
+-	hdac_stream_reset(stream);
+-	hdac_stream_setup(stream);
+-
+-	WdfInterruptReleaseLock(devData->FdoContext->Interrupt);
+-
+-	*StreamId = stream->streamTag;
+-	*FifoSize = stream->fifoSize;
+-
+-	return STATUS_SUCCESS;
+-}
+-
+-NTSTATUS
+-NTAPI
+-HDA_FreeContiguousDmaBuffer(
+-	_In_ PVOID _context,
+-	_In_ HANDLE Handle)
+-{
+-	if (KeGetCurrentIrql() > PASSIVE_LEVEL) {
+-		return STATUS_UNSUCCESSFUL;
+-	}
+-
+-	PPDO_DEVICE_DATA devData = (PPDO_DEVICE_DATA)_context;
+-	if (!devData->FdoContext) {
+-		return STATUS_NO_SUCH_DEVICE;
+-	}
+-
+-	PHDAC_STREAM stream = (PHDAC_STREAM)Handle;
+-	if (stream->PdoContext != devData) {
+-		return STATUS_INVALID_HANDLE;
+-	}
+-
+-	if (stream->running) {
+-		return STATUS_INVALID_DEVICE_REQUEST;
+-	}
+-
+-	if (!stream->bdl) {
+-		return STATUS_INVALID_DEVICE_REQUEST;
+-	}
+-
+-	if (!stream->dmaBuf) {
+-		return STATUS_INVALID_DEVICE_REQUEST;
+-	}
+-
+-	WdfInterruptAcquireLock(devData->FdoContext->Interrupt);
+-
+-	stream_write32(stream, SD_BDLPL, 0);
+-	stream_write32(stream, SD_BDLPU, 0);
+-	stream_write32(stream, SD_CTL, 0);
+-
+-	RtlZeroMemory(&stream->isr, sizeof(HDAC_ISR_CALLBACK));
+-
+-	PVOID dmaBuf = stream->dmaBuf;
+-	stream->dmaBuf = NULL;
+-
+-	WdfInterruptReleaseLock(devData->FdoContext->Interrupt);
+-
+-	MmFreeContiguousMemory(dmaBuf);
+-
+-	return STATUS_SUCCESS;
+-}
+-
+-NTSTATUS
+-NTAPI
+-HDA_AllocateContiguousDmaBuffer(
+-	_In_ PVOID _context,
+-	_In_ HANDLE Handle,
+-	_In_ ULONG RequestedBufferSize,
+-	_Out_ PVOID* DataBuffer,
+-	_Out_ PHDAUDIO_BUFFER_DESCRIPTOR* BdlBuffer)
+-{
+-	if (KeGetCurrentIrql() > PASSIVE_LEVEL) {
+-		return STATUS_UNSUCCESSFUL;
+-	}
+-
+-	PPDO_DEVICE_DATA devData = (PPDO_DEVICE_DATA)_context;
+-	if (!devData->FdoContext) {
+-		return STATUS_NO_SUCH_DEVICE;
+-	}
+-
+-	PHDAC_STREAM stream = (PHDAC_STREAM)Handle;
+-	if (stream->PdoContext != devData) {
+-		return STATUS_INVALID_HANDLE;
+-	}
+-
+-	if (stream->running) {
+-		return STATUS_INVALID_DEVICE_REQUEST;
+-	}
+-
+-	if (stream->dmaBuf) {
+-		return STATUS_INVALID_DEVICE_REQUEST;
+-	}
+-
+-	if (!stream->bdl) {
+-		return STATUS_INVALID_DEVICE_REQUEST;
+-	}
+-
+-    PHYSICAL_ADDRESS maxAddr;
+-    maxAddr.QuadPart = devData->FdoContext->is64BitOK ? MAXULONG64 : MAXULONG32;
+-
+-    PVOID dmaBuf = MmAllocateContiguousMemory(RequestedBufferSize, maxAddr);
+-    if (!dmaBuf) {
+-        return STATUS_INSUFFICIENT_RESOURCES;
+-    }
+-    RtlZeroMemory(dmaBuf, RequestedBufferSize);
+-
+-	WdfInterruptAcquireLock(devData->FdoContext->Interrupt);
+-
+-    stream->dmaBuf = dmaBuf;
+-
+-	WdfInterruptReleaseLock(devData->FdoContext->Interrupt);
+-
+-	*DataBuffer = stream->dmaBuf;
+-	*BdlBuffer = (PHDAUDIO_BUFFER_DESCRIPTOR)stream->bdl;
+-
+-	return STATUS_SUCCESS;
+-}
+-
+ HDAUDIO_BUS_INTERFACE_V2 HDA_BusInterfaceV2(PVOID Context) {
+ 	HDAUDIO_BUS_INTERFACE_V2 busInterface;
+ 	RtlZeroMemory(&busInterface, sizeof(HDAUDIO_BUS_INTERFACE_V2));
+@@ -1142,32 +865,3 @@ HDAUDIO_BUS_INTERFACE HDA_BusInterface(PVOID Context) {
+ 
+ 	return busInterface;
+ }
+-
+-HDAUDIO_BUS_INTERFACE_BDL HDA_BusInterfaceBDL(PVOID Context)
+-{
+-	HDAUDIO_BUS_INTERFACE_BDL busInterface;
+-	RtlZeroMemory(&busInterface, sizeof(HDAUDIO_BUS_INTERFACE_BDL));
+-
+-	busInterface.Size = sizeof(HDAUDIO_BUS_INTERFACE_BDL);
+-	busInterface.Version = 0x0100;
+-	busInterface.Context = Context;
+-	busInterface.InterfaceReference = WdfDeviceInterfaceReferenceNoOp;
+-	busInterface.InterfaceDereference = WdfDeviceInterfaceDereferenceNoOp;
+-	busInterface.TransferCodecVerbs = HDA_TransferCodecVerbs;
+-	busInterface.AllocateCaptureDmaEngine = HDA_AllocateCaptureDmaEngine;
+-	busInterface.AllocateRenderDmaEngine = HDA_AllocateRenderDmaEngine;
+-	busInterface.ChangeBandwidthAllocation = HDA_ChangeBandwidthAllocation;
+-	busInterface.AllocateContiguousDmaBuffer = HDA_AllocateContiguousDmaBuffer;
+-	busInterface.SetupDmaEngineWithBdl = HDA_SetupDmaEngineWithBdl;
+-	busInterface.FreeContiguousDmaBuffer = HDA_FreeContiguousDmaBuffer;
+-	busInterface.FreeDmaEngine = HDA_FreeDmaEngine;
+-	busInterface.SetDmaEngineState = HDA_SetDmaEngineState;
+-	busInterface.GetWallClockRegister = HDA_GetWallClockRegister;
+-	busInterface.GetLinkPositionRegister = HDA_GetLinkPositionRegister;
+-	busInterface.RegisterEventCallback = HDA_RegisterEventCallback;
+-	busInterface.UnregisterEventCallback = HDA_UnregisterEventCallback;
+-	busInterface.GetDeviceInformation = HDA_GetDeviceInformation;
+-	busInterface.GetResourceInformation = HDA_GetResourceInformation;
+-
+-	return busInterface;
+-}
+diff --git a/sklhdaudbus/sklhdaudbus.rc b/sklhdaudbus/sklhdaudbus.rc
+index 1b7f3db..d8e7108 100644
+--- a/sklhdaudbus/sklhdaudbus.rc
++++ b/sklhdaudbus/sklhdaudbus.rc
+@@ -14,17 +14,17 @@ Abstract:
+ 
+ #define VER_FILETYPE                VFT_DRV
+ #define VER_FILESUBTYPE             VFT2_DRV_SYSTEM
+-#define VER_FILEDESCRIPTION_STR     "CoolStar HD Audio"
+-#define VER_INTERNALNAME_STR        "sklhdaudbus.sys"
+-#define VER_ORIGINALFILENAME_STR    "sklhdaudbus.sys"
++#define VER_FILEDESCRIPTION_STR     "Pujjo parent review (offline only)"
++#define VER_INTERNALNAME_STR        "pujjo_parent_review.sys"
++#define VER_ORIGINALFILENAME_STR    "pujjo_parent_review.sys"
+ 
+ #define VER_LEGALCOPYRIGHT_YEARS    "2024"
+ #define VER_LEGALCOPYRIGHT_STR	    "Copyright (C) " VER_LEGALCOPYRIGHT_YEARS " CoolStar."
+ 
+-#define VER_FILEVERSION 1,0,6,0
+-#define VER_PRODUCTVERSION_STR "1.0.6.0"
+-#define VER_PRODUCTVERSION 1,0,6,0
+-#define LVER_PRODUCTVERSION_STR L"1.0.6.0"
++#define VER_FILEVERSION 0,0,29,0
++#define VER_PRODUCTVERSION_STR "0.0.29.0"
++#define VER_PRODUCTVERSION 0,0,29,0
++#define LVER_PRODUCTVERSION_STR L"0.0.29.0"
+ 
+ #define VER_FILEFLAGSMASK		(VS_FF_DEBUG | VS_FF_PRERELEASE)
+ #ifdef DEBUG
+@@ -36,6 +36,6 @@ Abstract:
+ #define VER_FILEOS				VOS_NT_WINDOWS32
+ 
+ #define VER_COMPANYNAME_STR         "CoolStar"
+-#define VER_PRODUCTNAME_STR         "CoolStar HD Audio"
++#define VER_PRODUCTNAME_STR         "Pujjo parent review (offline only)"
+ 
+ #include "common.ver"
+\ No newline at end of file
+diff --git a/sklhdaudbus/sklhdaudbus.vcxproj b/sklhdaudbus/sklhdaudbus.vcxproj
+index e7a10c8..8f85128 100644
+--- a/sklhdaudbus/sklhdaudbus.vcxproj
++++ b/sklhdaudbus/sklhdaudbus.vcxproj
+@@ -134,12 +134,23 @@
+       <FileDigestAlgorithm>SHA256</FileDigestAlgorithm>
+     </DriverSign>
+   </ItemDefinitionGroup>
++  <PropertyGroup>
++    <SignMode>Off</SignMode>
++    <TargetName>pujjo_parent_review</TargetName>
++  </PropertyGroup>
++  <ItemDefinitionGroup>
++    <ClCompile>
++      <AdditionalIncludeDirectories>$(ProjectDir);$(PujjoRoot)\parent;$(PujjoRoot)\include;$(PujjoRoot)\include\sof;$(PujjoRoot)\include\compat;$(PujjoRoot)\src\driver;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <WppEnabled>false</WppEnabled>
++    </ClCompile>
++    <Link><AdditionalDependencies>cng.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
++  </ItemDefinitionGroup>
+   <ItemGroup>
+-    <Inf Include="sklhdaudbus.inf" />
+-  </ItemGroup>
+-  <ItemGroup>
+-    <FilesToPackage Include="$(TargetPath)" />
+-    <FilesToPackage Include="@(Inf->'%(CopyOutput)')" Condition="'@(Inf)'!=''" />
++    <ClCompile Include="$(PujjoRoot)\parent\PujjoParent.cpp" />
++    <ClCompile Include="$(PujjoRoot)\src\driver\PujjoDmaPlan.c" />
++    <ClCompile Include="$(PujjoRoot)\src\driver\Loader.c">
++      <PreprocessorDefinitions>PUJJO_PARENT_STAGING_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
++    </ClCompile>
+   </ItemGroup>
+   <ItemGroup>
+     <ClInclude Include="adsp.h" />

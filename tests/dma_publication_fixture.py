@@ -16,4 +16,4 @@ static LONG InterlockedOr(volatile LONG *p,LONG v) {
 }
 """
 ledger += loader[loader.index("BOOLEAN SofOpenDmaPublicationGate("):
-                 loader.index("/* Driver-owned page backing")]
+                 loader.index("#endif /* !PUJJO_PARENT_STAGING_ONLY */")]

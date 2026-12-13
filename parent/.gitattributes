@@ -1,0 +1,2 @@
+# Preserve unified diff context markers. Build-Review checks new lines with git apply --whitespace=error.
+coolstar.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
