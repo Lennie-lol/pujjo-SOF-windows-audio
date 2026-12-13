@@ -45,6 +45,13 @@ NTSYSAPI NTSTATUS NTAPI ZwFlushBuffersFile(_In_ HANDLE FileHandle, _Out_ PIO_STA
  */
 #define SOF_IPC_MAX_PAYLOAD 4096
 
+static BOOLEAN SofIpcAcquireRundown(_In_ PSOF_DEVICE_CONTEXT Ctx)
+{
+    if (!Ctx || !InterlockedCompareExchange(&Ctx->IpcRundownReady, 0, 0))
+        return FALSE;
+    return ExAcquireRundownProtection(&Ctx->IpcRundown);
+}
+
 /**
  * @brief Initializes IPC synchronization primitives and allocates the shared reply buffer.
  *
@@ -60,9 +67,12 @@ SofIpcInitialize(
     _In_ PSOF_DEVICE_CONTEXT Ctx
 )
 {
+    if (!Ctx) return STATUS_INVALID_PARAMETER;
+    if (Ctx->ReplyBuffer || (Ctx->IpcRundownInitialized && !Ctx->IpcRundownClosed))
+        return STATUS_INVALID_DEVICE_STATE;
+    InterlockedExchange(&Ctx->IpcRundownReady, FALSE);
+
     /* Initialize spinlock protecting IPC transmitter state and pending reply buffer */
-    ExInitializeRundownProtection(&Ctx->IpcRundown);
-    Ctx->IpcRundownClosed = FALSE;
     KeInitializeSpinLock(&Ctx->IpcLock);
 
     /* Notification events: manually cleared before dispatch, signaled by DPC on completion */
@@ -75,6 +85,7 @@ SofIpcInitialize(
                                        Ctx->ReplyBufferSize,
                                        SOF_DEVICE_TAG);
     if (!Ctx->ReplyBuffer) {
+        Ctx->ReplyBufferSize = 0;
         DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL,
                    "[SOF] Failed to allocate IPC reply buffer\n");
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -87,6 +98,16 @@ SofIpcInitialize(
     Ctx->IpcRequestPrimary = 0;
     RtlZeroMemory(&Ctx->PendingReply, sizeof(Ctx->PendingReply));
     Ctx->FwState = SOF_FW_BOOT_NOT_STARTED;
+
+    /* Open rundown only after every resource used by IPC callers is ready. */
+    if (Ctx->IpcRundownInitialized) {
+        ExReInitializeRundownProtection(&Ctx->IpcRundown);
+        Ctx->IpcRundownClosed = FALSE;
+    } else {
+        ExInitializeRundownProtection(&Ctx->IpcRundown);
+        Ctx->IpcRundownInitialized = TRUE;
+    }
+    InterlockedExchange(&Ctx->IpcRundownReady, TRUE);
 
     DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_INFO_LEVEL,
                "[SOF] IPC subsystem initialized successfully.\n");
@@ -104,7 +125,8 @@ SofIpcQuiesce(
 )
 {
     KIRQL irql;
-    if (!Ctx->ReplyBuffer) return;
+    if (!Ctx || !Ctx->IpcRundownInitialized || !Ctx->ReplyBuffer) return;
+    InterlockedExchange(&Ctx->IpcRundownReady, FALSE);
     KeAcquireSpinLock(&Ctx->IpcLock, &irql);
     Ctx->IpcFaulted = TRUE;
     Ctx->FwState = SOF_FW_BOOT_FAILED;
@@ -1054,7 +1076,7 @@ SofIpcSendMessage(
     NTSTATUS status;
     if (!Ctx || !Msg) return STATUS_INVALID_PARAMETER;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
-    if (!ExAcquireRundownProtection(&Ctx->IpcRundown))
+    if (!SofIpcAcquireRundown(Ctx))
         return STATUS_DEVICE_NOT_READY;
     status = SofIpcSendWhilePowered(Ctx, Msg, Reply, TimeoutMs, SOF_FW_BOOT_COMPLETE);
     ExReleaseRundownProtection(&Ctx->IpcRundown);
@@ -1084,7 +1106,7 @@ NTSTATUS SofIpcGetBootFirmwareVersion(
     if (!reply.Payload) return STATUS_INSUFFICIENT_RESOURCES;
 
     status = STATUS_DEVICE_NOT_READY;
-    if (ExAcquireRundownProtection(&Ctx->IpcRundown)) {
+    if (SofIpcAcquireRundown(Ctx)) {
         status = SofIpcSendWhilePowered(Ctx, &request, &reply, 500,
                                         SOF_FW_BOOT_READY_RECEIVED);
         ExReleaseRundownProtection(&Ctx->IpcRundown);

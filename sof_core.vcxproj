@@ -99,6 +99,9 @@
   <ItemGroup>
     <ClCompile Include="src\core\sof_core_init.c" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="tests\test_ipc_rundown_lifecycle.py" />
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <!-- The WDK parent driver queries this metadata target on project references.
        sof_core is a v143 static library, not a WDK driver; it has no driver

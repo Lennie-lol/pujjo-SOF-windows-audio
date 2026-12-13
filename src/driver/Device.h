@@ -341,7 +341,9 @@ typedef struct _SOF_DEVICE_CONTEXT {
 #endif
 #endif
 #ifdef _KERNEL_MODE
+    BOOLEAN             IpcRundownInitialized;
     BOOLEAN             IpcRundownClosed; /* PnP callbacks serialize closure. */
+    volatile LONG       IpcRundownReady;
     EX_RUNDOWN_REF      IpcRundown;
 #endif
     /** @brief Delayed passive WDF timer to confirm healthy boot and reset watchdog. */
