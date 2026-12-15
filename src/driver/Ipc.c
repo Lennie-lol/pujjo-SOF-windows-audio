@@ -652,6 +652,7 @@ SofIpcDpcHandler(
     ULONG ida;
     ULONG tdr;
     BOOLEAN signalReply = FALSE;
+    BOOLEAN replyAccepted = FALSE;
     BOOLEAN bootReady = FALSE;
     BOOLEAN bootFault = FALSE;
 
@@ -737,7 +738,9 @@ SofIpcDpcHandler(
                         Ctx->PendingReply.PayloadSize = bytes;
                     }
                 }
-                Ctx->IpcReplyReady = !Ctx->IpcFaulted;
+                /* The reply is only a private snapshot until the device
+                 * acknowledgement has been issued and read back. */
+                replyAccepted = !Ctx->IpcFaulted;
                 signalReply = TRUE;
             } else {
                 /* A reply without its unique outstanding request cannot be
@@ -824,14 +827,16 @@ SofIpcDpcHandler(
     }
 
     /* Flush the posted ACKs before waking the loader or a sender. */
-    if (SofDspRead32(Ctx->Bar4VirtualAddress, Ctx->HwDesc->HipcCtl) == MAXULONG)
+    if (SofDeviceRemoved(Ctx) ||
+        SofDspRead32(Ctx->Bar4VirtualAddress, Ctx->HwDesc->HipcCtl) == MAXULONG ||
+        SofDeviceRemoved(Ctx))
         return FALSE;
 
     /* Acknowledge device notification before publishing boot/reply completion. */
     if (bootReady || bootFault) {
         KIRQL oldIrql;
         KeAcquireSpinLock(&Ctx->IpcLock, &oldIrql);
-        if (bootReady && !Ctx->IpcFaulted &&
+        if (bootReady && !Ctx->IpcFaulted && !SofDeviceRemoved(Ctx) &&
             Ctx->FwState == SOF_FW_BOOT_IN_PROGRESS) {
             Ctx->FwState = SOF_FW_BOOT_READY_RECEIVED;
             KeSetEvent(&Ctx->FwReadyEvent, IO_NO_INCREMENT, FALSE);
@@ -848,6 +853,10 @@ SofIpcDpcHandler(
     if (signalReply) {
         KIRQL oldIrql;
         KeAcquireSpinLock(&Ctx->IpcLock, &oldIrql);
+        if (SofDeviceRemoved(Ctx))
+            Ctx->IpcFaulted = TRUE;
+        if (replyAccepted && Ctx->IpcTxBusy && !Ctx->IpcFaulted)
+            Ctx->IpcReplyReady = TRUE;
         if (Ctx->IpcTxBusy && (Ctx->IpcReplyReady || Ctx->IpcFaulted))
             KeSetEvent(&Ctx->IpcReplyEvent, IO_NO_INCREMENT, FALSE);
         KeReleaseSpinLock(&Ctx->IpcLock, oldIrql);
@@ -1027,7 +1036,8 @@ SofIpcSendWhilePowered(
     status = KeWaitForSingleObject(&Ctx->IpcReplyEvent, Executive, KernelMode,
                                    FALSE, &timeout);
     KeAcquireSpinLock(&Ctx->IpcLock, &oldIrql);
-    if (status != STATUS_SUCCESS || !Ctx->IpcReplyReady || Ctx->IpcFaulted) {
+    if (status != STATUS_SUCCESS || !Ctx->IpcReplyReady || Ctx->IpcFaulted ||
+        SofDeviceRemoved(Ctx)) {
         Ctx->IpcFaulted = TRUE;
         Ctx->IpcTxBusy = FALSE;
         Ctx->IpcReplyReady = FALSE;

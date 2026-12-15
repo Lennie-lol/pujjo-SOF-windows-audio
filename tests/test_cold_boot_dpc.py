@@ -46,13 +46,20 @@ typedef struct {
     ULONG IpcRequestPrimary, IpcRequestExtension, IpcReplyCapacity;
     struct { ULONG Primary, Extension, PayloadSize; void *Payload; } PendingReply;
     UCHAR *ReplyBuffer;
+    int Removed;
 } CTX, *PSOF_DEVICE_CONTEXT;
 static ULONG bar[16];
 static HW hw={0,4,8,12,16,32,1u<<31,1u<<31,1u<<31,0};
-static int ack_phase, flushed;
-static int SofDeviceRemoved(CTX *c) { (void)c; return 0; }
+static int ack_phase, flushed, remove_on_flush, fault_on_flush, ready_before;
+static CTX *active;
+static int SofDeviceRemoved(CTX *c) { return c->Removed; }
 static ULONG SofDspRead32(ULONG *base, unsigned offset) {
-    if (offset==hw.HipcCtl) flushed=1;
+    if (offset==hw.HipcCtl) {
+        assert(active->IpcReplyReady==ready_before);
+        flushed=1;
+        if (remove_on_flush) active->Removed=1;
+        if (fault_on_flush) active->IpcFaulted=1;
+    }
     return base[offset/4];
 }
 static void SofDspWrite32(ULONG *base, unsigned offset, ULONG value) {
@@ -75,6 +82,7 @@ static void KeSetEvent(int *event,int increment,int wait) {
 cases = r"""
 static int receive(CTX *c, ULONG primary, ULONG ext) {
     ack_phase=flushed=0;
+    active=c; ready_before=c->IpcReplyReady;
     bar[hw.HipcTdr/4]=primary|hw.HipcTdrBusy;
     bar[hw.HipcTdd/4]=ext;
     return SofIpcDpcHandler(c);
@@ -101,6 +109,19 @@ int main(void) {
     assert(receive(&c,0x21000000u,0) && c.IpcFaulted && c.IpcReplyEvent==1);
     c=initial; bar[hw.HipcCtl/4]=MAXULONG;
     assert(!receive(&c,ready,0) && !c.FwReadyEvent && c.FwState==SOF_FW_BOOT_IN_PROGRESS);
+    c=initial; c.IpcTxBusy=1; c.IpcRequestPrimary=get;
+    assert(!receive(&c,get|PJ_IPC4_DIRECTION_MASK,0));
+    assert(!c.IpcReplyReady && !c.IpcReplyEvent);
+    bar[hw.HipcCtl/4]=0;
+    c=initial; c.IpcTxBusy=1; c.IpcRequestPrimary=get; remove_on_flush=1;
+    assert(!receive(&c,get|PJ_IPC4_DIRECTION_MASK,0));
+    assert(c.Removed && !c.IpcReplyReady && !c.IpcReplyEvent);
+    c=initial;
+    assert(!receive(&c,ready,0) && c.Removed && !c.FwReadyEvent);
+    remove_on_flush=0;
+    c=initial; c.IpcTxBusy=1; c.IpcRequestPrimary=get; fault_on_flush=1;
+    assert(receive(&c,get|PJ_IPC4_DIRECTION_MASK,0));
+    assert(c.IpcFaulted && !c.IpcReplyReady && c.IpcReplyEvent==1);
     return 0;
 }
 """
@@ -113,4 +134,4 @@ with tempfile.TemporaryDirectory() as temp:
                     str(source), str(driver / "PujjoIpc4Protocol.c"), "-o", str(exe)],
                    check=True, timeout=60)
     subprocess.run([str(exe)], check=True, timeout=10)
-print("PASS: cold FW_READY and reply DPC event ordering, orphan and duplicate faults (host MMIO)")
+print("PASS: cold FW_READY and reply DPC event ordering, orphan, duplicate, failed ACK and removal faults (host MMIO)")
