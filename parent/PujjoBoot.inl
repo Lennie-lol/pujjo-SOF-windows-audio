@@ -218,17 +218,50 @@ class ParentBoot {
     }
     bool Capability(PUCHAR cap, ULONG id, ULONG span) {
         SIZE_T offset = (SIZE_T)cap - (SIZE_T)hda;
-        return cap && offset >= 0x100 && offset <= 0x4000u - span &&
+        return cap && offset >= 0x80 + 0x20 * f->numStreams && offset <= 0x4000u - span &&
             !(offset & 3) && ((Read(cap) >> 16) & 0xfffu) == id;
+    }
+    bool PositionOwned() {
+        const auto &pos = p.Position;
+        return p.Exposed && pos.MappingCreated && pos.MappedBytes >= PAGE_SIZE &&
+            Read(hda + 0x70) == pos.LogicalAddress.LowPart &&
+            Read(hda + 0x74) == (ULONG)pos.LogicalAddress.HighPart &&
+            State() == STATUS_SUCCESS;
+    }
+    bool Stopped() {
+        if (!PositionOwned()) return false;
+        for (ULONG i = 0; i < f->numStreams; ++i) {
+            if (!f->streams[i].Reserved || !Idle(i)) return false;
+        }
+        return true;
+    }
+    // HDA 1.0a §§3.3.7 and 3.3.10. This is a controller pipeline flush.
+    // The FDO continues to own the position mapping and both command rings.
+    NTSTATUS FlushPipelines() {
+        ULONG gctl = Read(hda + 8);
+        if ((gctl & 3) != 1 || (Read(hda + 0x10) & 2) || !Stopped())
+            return STATUS_DEVICE_NOT_READY;
+        Write(hda + 8, gctl | 2);
+        NTSTATUS s = Wait(hda + 0x10, 2, 2, 100);
+        if (s != STATUS_SUCCESS) return s;
+        ULONG observed = Read(hda + 8);
+        if ((observed & ~2u) != gctl || !Stopped()) return STATUS_IO_DEVICE_ERROR;
+        if (observed & 2) Write(hda + 8, gctl);
+        if (Read(hda + 8) != gctl || !(Read(hda + 0x10) & 2)) return STATUS_IO_DEVICE_ERROR;
+        Write16(hda + 0x10, 2); // W1C only the completion we just requested
+        if ((Read(hda + 0x10) & 2) || Read(hda + 8) != gctl || !Stopped())
+            return STATUS_IO_DEVICE_ERROR;
+        result.PipelineFlushed = 1;
+        return STATUS_SUCCESS;
     }
     NTSTATUS Transfer() {
         if (!hda || !dsp || f->m_BAR0.Len != 0x4000 || f->m_BAR4.Len != 0x100000 ||
             !Capability(pp, 3, 8) || !Capability(spb, 4, 0x44) ||
             ((SIZE_T)pp < (SIZE_T)spb + 0x44 && (SIZE_T)spb < (SIZE_T)pp + 8))
             return STATUS_DEVICE_CONFIGURATION_ERROR;
-        if (!(Read(hda + 8) & 1) || (Read(hda + 0x20) & pairMask) ||
+        if ((Read(hda + 8) & 3) != 1 || (Read(hda + 0x10) & 2) || (Read(hda + 0x20) & pairMask) ||
             Read(pp + 4) || (Read(spb + 4) & pairMask) || Read(spb + 0x40) ||
-            !Idle(out) || !Idle(in)) return STATUS_DEVICE_BUSY;
+            !Stopped()) return STATUS_DEVICE_BUSY;
         originalGuard = Guardband();
         if (State() != STATUS_SUCCESS) return State();
         acquired = true;
@@ -332,6 +365,8 @@ class ParentBoot {
         NTSTATUS s = coreOwned ? PowerDown() : STATUS_SUCCESS;
         if (s == STATUS_SUCCESS && acquired && result.DetachedMask == p.BootPublished &&
             !Change(pp + 4, processing, 0)) s = STATUS_IO_DEVICE_ERROR;
+        if (s == STATUS_SUCCESS && p.BootPublished && result.DetachedMask == p.BootPublished)
+            s = FlushPipelines();
         return Lost(f) ? STATUS_NO_SUCH_DEVICE : s;
     }
 
@@ -355,18 +390,37 @@ public:
 };
 }
 
-static NTSTATUS LoadFirmware(PVOID ctx, const UCHAR *image, ULONG bytes, PJ_BOOT_RESULT *result)
+// FCNTRL is global. Freeze *all* stream allocation under the same lock as
+// the parent allocators. Never preempt an existing owner or a queued ISR.
+static BOOLEAN FreezeStreams(PFDO_CONTEXT f)
 {
-    if (!ctx || !result || !image || !bytes || bytes > PJ_DMA_MAX_BYTES)
-        return STATUS_INVALID_PARAMETER;
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
-    auto f = (PFDO_CONTEXT)ctx;
-    Guard guard(f);
+    WdfInterruptAcquireLock(f->Interrupt);
+    BOOLEAN ok = !Lost(f) && !Closing(f) && !f->dspInterruptCallback;
+    for (ULONG i = 0; ok && i < f->numStreams; ++i) {
+        HDAC_STREAM &stream = f->streams[i];
+        bool leased = i == f->Parent.Capture || i == f->Parent.Playback;
+        ok = leased == !!stream.Reserved && !stream.PdoContext && !stream.running &&
+            !stream.mdlBuf && !stream.Audio.Pages && !stream.irqReceived && !stream.isr.IsrCallback;
+    }
+    if (ok) {
+        for (ULONG i = 0; i < f->numStreams; ++i) f->streams[i].Reserved = TRUE;
+    }
+    WdfInterruptReleaseLock(f->Interrupt);
+    return ok;
+}
+
+// Lifecycle held for the whole call, including transfer, reply and shutdown.
+static NTSTATUS BootLocked(PFDO_CONTEXT f, const UCHAR *image, ULONG bytes, PJ_BOOT_RESULT *result)
+{
     PJ_PARENT &p = f->Parent;
-    *result = {};
-    NTSTATUS s = PjControllerAdmission(f);
-    if (s == STATUS_SUCCESS) s = StageLocked(f, image, bytes, &result->Token);
+    if (!f->ControllerEnabled || !p.Exposed || p.Capture != 0 || p.Playback != 7)
+        return result->ExchangeStatus = STATUS_DEVICE_NOT_READY;
+    NTSTATUS s = StageLocked(f, image, bytes, &result->Token);
     if (s != STATUS_SUCCESS) return result->ExchangeStatus = s;
+    if (!FreezeStreams(f)) {
+        DropLease(f);
+        return result->ExchangeStatus = STATUS_DEVICE_BUSY;
+    }
     auto buf = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, PJ_IPC4_MAX_MAILBOX_PAYLOAD,
                                       SKLHDAUDBUS_POOL_TAG);
     if (buf) {
@@ -377,9 +431,51 @@ static NTSTATUS LoadFirmware(PVOID ctx, const UCHAR *image, ULONG bytes, PJ_BOOT
     result->PublishedMask = p.BootPublished;
     if (result->ShutdownStatus != STATUS_SUCCESS) p.BootFault = TRUE;
     if (p.BootPublished) result->RetirementStatus = STATUS_NOT_SUPPORTED;
+    if (!p.BootPublished && !p.BootFault) {
+        WdfInterruptAcquireLock(f->Interrupt);
+        for (ULONG i = 0; i < f->numStreams; ++i)
+            if (i != p.Capture && i != p.Playback) f->streams[i].Reserved = FALSE;
+        WdfInterruptReleaseLock(f->Interrupt);
+    }
     DropLease(f);
     if (Lost(f)) return STATUS_NO_SUCH_DEVICE;
     if (result->ExchangeStatus != STATUS_SUCCESS) return result->ExchangeStatus;
     if (result->ShutdownStatus != STATUS_SUCCESS) return result->ShutdownStatus;
     return result->RetirementStatus;
+}
+
+static NTSTATUS LoadFirmware(PVOID ctx, PJ_BOOT_RESULT *result)
+{
+    if (!ctx || !result) return STATUS_INVALID_PARAMETER;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
+    auto f = (PFDO_CONTEXT)ctx;
+    *result = {};
+    PJ_TOKEN before;
+    {
+        Guard guard(f);
+        NTSTATUS admission = PjControllerAdmission(f);
+        if (admission != STATUS_SUCCESS) return result->ExchangeStatus = admission;
+        if (!f->Parent.Online || Lost(f) || Closing(f) || f->Parent.BootPublished ||
+            f->Parent.BootFault || f->Parent.IdleHeld)
+            return result->ExchangeStatus = STATUS_DEVICE_NOT_READY;
+        before = f->Parent.Token;
+    }
+    // Never hold the parent lifecycle mutex across filesystem I/O. Only
+    // the same prepared FDO and unchanged lease generation may proceed.
+    PVOID image = NULL;
+    ULONG bytes = 0;
+    NTSTATUS s = SofLoadFirmwareFile(
+        L"\\SystemRoot\\System32\\drivers\\intel\\sof-ipc4\\adl-n\\sof-adl-n.ri", &image, &bytes);
+    if (s != STATUS_SUCCESS) return result->ExchangeStatus = s;
+    {
+        Guard guard(f);
+        s = PjControllerAdmission(f);
+        if (s == STATUS_SUCCESS && (before.Epoch != f->Parent.Token.Epoch ||
+            before.Generation != f->Parent.Token.Generation || Lost(f) || Closing(f)))
+            s = STATUS_DEVICE_NOT_READY;
+        if (s == STATUS_SUCCESS) s = BootLocked(f, (PUCHAR)image, bytes, result);
+        else result->ExchangeStatus = s;
+    }
+    SofFreeFirmwareBuffer(image);
+    return s;
 }

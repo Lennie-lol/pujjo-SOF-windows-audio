@@ -946,10 +946,10 @@ index 1b7f3db..d8e7108 100644
  #include "common.ver"
 \ No newline at end of file
 diff --git a/sklhdaudbus/sklhdaudbus.vcxproj b/sklhdaudbus/sklhdaudbus.vcxproj
-index e7a10c8..2ebe887 100644
+index e7a10c8..c07e820 100644
 --- a/sklhdaudbus/sklhdaudbus.vcxproj
 +++ b/sklhdaudbus/sklhdaudbus.vcxproj
-@@ -134,12 +134,24 @@
+@@ -134,12 +134,27 @@
        <FileDigestAlgorithm>SHA256</FileDigestAlgorithm>
      </DriverSign>
    </ItemDefinitionGroup>
@@ -971,6 +971,9 @@ index e7a10c8..2ebe887 100644
 -    <FilesToPackage Include="$(TargetPath)" />
 -    <FilesToPackage Include="@(Inf->'%(CopyOutput)')" Condition="'@(Inf)'!=''" />
 +    <ClCompile Include="$(PujjoRoot)\parent\PujjoParent.cpp" />
++    <ClCompile Include="$(PujjoRoot)\parent\PujjoAdmission.cpp">
++      <WholeProgramOptimization>false</WholeProgramOptimization>
++    </ClCompile>
 +    <ClCompile Include="$(PujjoRoot)\src\driver\PujjoDmaPlan.c" />
 +    <ClCompile Include="$(PujjoRoot)\src\driver\PujjoIpc4Protocol.c" />
 +    <ClCompile Include="$(PujjoRoot)\src\driver\Loader.c">

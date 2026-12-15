@@ -175,8 +175,6 @@ SofParseFirmwareImage(
 
 #define SOF_ADLN_IPC4_IMAGE_BYTES 707036u
 
-#ifndef PUJJO_PARENT_STAGING_ONLY
-
 /**
  * @brief Reads a complete firmware file from the filesystem into non-paged kernel pool.
  *
@@ -298,6 +296,7 @@ SofFreeFirmwareBuffer(
     }
 }
 
+#ifndef PUJJO_PARENT_STAGING_ONLY
 #ifdef PUJJO_DMIC_DMA_PREFLIGHT
 typedef struct {
     PSOF_DEVICE_CONTEXT Device;
@@ -1254,7 +1253,7 @@ static NTSTATUS SofVerifyAdlNIpc4Candidate(PUCHAR Image, ULONG ImageBytes)
 
 #ifdef PUJJO_PARENT_STAGING_ONLY
 /* Compile the V27 parser, pin and directional allocator into the PCI
- * parent. No loader register, file, journal or boot code in this variant. */
+ * parent. Only its private transport owns the controller and IPC registers. */
 NTSTATUS PjMapPrivate(PDMA_ADAPTER adapter, ULONG bytes, BOOLEAN dma64,
     BOOLEAN deviceWrites, SOF_MDL_DMA_BUFFER *buffer)
 {
@@ -1281,10 +1280,10 @@ NTSTATUS PjValidateImage(PUCHAR image, ULONG bytes, ULONG *offset, ULONG *length
     if (info.MajorVersion != 2 || info.MinorVersion != 12 ||
         info.HotfixVersion != 0 || info.BuildVersion != 1)
         return STATUS_INVALID_IMAGE_FORMAT;
-    version[0] = info.MajorVersion;
-    version[1] = info.MinorVersion;
-    version[2] = info.HotfixVersion;
-    version[3] = info.BuildVersion;
+    version[0] = (USHORT)info.MajorVersion;
+    version[1] = (USHORT)info.MinorVersion;
+    version[2] = (USHORT)info.HotfixVersion;
+    version[3] = (USHORT)info.BuildVersion;
     *offset = info.PayloadOffset;
     *length = info.PayloadSize;
     return STATUS_SUCCESS;

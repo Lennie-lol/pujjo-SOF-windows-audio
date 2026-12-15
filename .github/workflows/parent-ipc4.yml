@@ -73,7 +73,7 @@ jobs:
             Where-Object { $_.FullName -match 'WindowsKernelModeDriver10.0' }
           $toolsets.FullName | Out-File build-logs/wdk-toolsets.txt
           if (!$toolsets) { throw 'WindowsKernelModeDriver10.0 integration missing after setup' }
-      - name: Build unsigned x64 parent and IPC4 loader in both configurations
+      - name: Build unsigned x64 parent, IPC4 client and standalone loader in both configurations
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -90,6 +90,8 @@ jobs:
             Get-ChildItem $out -Filter '*.log' | Copy-Item -Destination build-logs
           }
           foreach ($config in 'Debug','Release') {
+            msbuild pujjo_ipc4_client.vcxproj /t:Rebuild /p:Platform=x64 "/p:Configuration=$config" /p:SignMode=Off /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:TargetPlatformVersion=10.0.26100.0 /v:minimal /fl "/flp:LogFile=build-logs/client-$config.log;Verbosity=normal"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
             msbuild pujjo_rom_boot.vcxproj /t:Rebuild /p:Platform=x64 "/p:Configuration=$config" /p:SignMode=Off /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:TargetPlatformVersion=10.0.26100.0 /v:minimal /fl "/flp:LogFile=build-logs/rom-$config.log;Verbosity=normal"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

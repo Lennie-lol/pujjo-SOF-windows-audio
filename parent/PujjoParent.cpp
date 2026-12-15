@@ -4,6 +4,8 @@
 #include "PujjoParentLoader.h"
 
 extern "C" {
+NTSTATUS SofLoadFirmwareFile(const wchar_t *, PVOID *, ULONG *);
+VOID SofFreeFirmwareBuffer(PVOID);
 NTSTATUS PjMapPrivate(PDMA_ADAPTER, ULONG, BOOLEAN, BOOLEAN, SOF_MDL_DMA_BUFFER *);
 VOID PjUnmapPrivate(PDMA_ADAPTER, SOF_MDL_DMA_BUFFER *);
 }
@@ -29,13 +31,6 @@ static BOOLEAN Lost(PFDO_CONTEXT f)
 static BOOLEAN Closing(PFDO_CONTEXT f)
 {
     return InterlockedCompareExchange(&f->Parent.Closing, 0, 0) != 0;
-}
-
-// There is no supported containment owner yet. This denies even controller
-// rings before the first D0 write. No build flag or registry override.
-NTSTATUS PjControllerAdmission(PFDO_CONTEXT)
-{
-    return STATUS_NOT_SUPPORTED;
 }
 
 static BOOLEAN Overlap(const SOF_MDL_DMA_BUFFER *a, const SOF_MDL_DMA_BUFFER *b)

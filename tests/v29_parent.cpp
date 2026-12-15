@@ -1,41 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-#include "driver.h"
-#include <thread>
-#include "PujjoParentLoader.h"
-#include "PujjoParentLoader.inl"
-static _FDO_CONTEXT f{};
-static HDAC_STREAM streams[10]{};
-static int maps, live, putCount, failAt, aliasAt, lossAt;
-static bool direction[256];
-static void put(PDMA_ADAPTER) { assert(!live && !idle); ++putCount; }
-static Ops ops{put};
-static Adapter adapter{&ops};
-PDMA_ADAPTER IoGetDmaAdapter(PDEVICE_OBJECT pci, DEVICE_DESCRIPTION *d, ULONG *)
-{
-    assert(pci==&f && d->Version==3 && d->Master && d->ScatterGather);
-    assert(d->InterfaceType==PCIBus && d->DmaAddressWidth==64);
-    return &adapter;
-}
-extern "C" NTSTATUS PjMapPrivate(PDMA_ADAPTER a, ULONG n, BOOLEAN wide,
-                                 BOOLEAN writes, SOF_MDL_DMA_BUFFER *m)
-{
-    assert(a==&adapter && wide && !locked && !m->Pages);
-    if (++maps==failAt) return -50;
-    if (maps==lossAt) InterlockedExchange(&f.Parent.Lost,1);
-    direction[maps]=writes;
-    m->MappedBytes=(n+4095u)&~4095u;
-    m->SystemAddress=m->Pages=calloc(1,m->MappedBytes);
-    m->LogicalAddress.QuadPart=maps==aliasAt ? f.Parent.Corb.LogicalAddress.QuadPart :
-        0x300000000ULL + 0x100000ULL*maps;
-    m->MappingCreated=true;
-    ++live;
-    return 0;
-}
-extern "C" void PjUnmapPrivate(PDMA_ADAPTER a, SOF_MDL_DMA_BUFFER *m)
-{
-    assert(!locked && a==&adapter && m->MappingCreated && live>0);
-    free(m->Pages); *m={}; --live;
-}
+#include "parent_fixture.h"
 extern "C" NTSTATUS PjValidateImage(PUCHAR image, ULONG n, ULONG *offset, ULONG *length, USHORT *version)
 {
     version[0]=2; version[1]=12; version[2]=0; version[3]=1;
@@ -81,7 +45,7 @@ int main()
     image[0]=5; image[128]=99;
     PJ_BOOT_RESULT result{};
     int before=maps;
-    assert(boot.LoadFirmware(&f,image,sizeof(image),&result)==STATUS_NOT_SUPPORTED);
+    assert(boot.LoadFirmware(&f,&result)==STATUS_NOT_SUPPORTED);
     assert(result.ExchangeStatus==STATUS_NOT_SUPPORTED && !result.PublishedMask);
     assert(maps==before && !idle);
     for(int i=1;i<=4;++i) {
