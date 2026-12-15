@@ -7,7 +7,10 @@
 struct PJ_PARENT {
     KMUTEX Lifecycle;
     PDMA_ADAPTER Adapter;
-    volatile LONG Lost;
+    volatile LONG Lost, Closing;
+    ULONG BootPublished, FirmwareBytes;
+    USHORT ExpectedVersion[4];
+    BOOLEAN BootFault;
     BOOLEAN Online;
     BOOLEAN IdleHeld;
     BOOLEAN Exposed;
@@ -19,6 +22,7 @@ struct PJ_PARENT {
 
 struct _FDO_CONTEXT;
 struct _HDAC_STREAM;
+PJ_BOOT_INTERFACE PjBootInterface(_FDO_CONTEXT *);
 PJ_STAGE_INTERFACE PjInterface(_FDO_CONTEXT *);
 NTSTATUS PjPrepare(_FDO_CONTEXT *);
 NTSTATUS PjOnline(_FDO_CONTEXT *);

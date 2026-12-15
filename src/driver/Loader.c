@@ -1268,7 +1268,10 @@ VOID PjUnmapPrivate(PDMA_ADAPTER adapter, SOF_MDL_DMA_BUFFER *buffer)
     SofReleaseUnpublishedMdlDma(adapter, buffer);
 }
 
-NTSTATUS PjValidateImage(PUCHAR image, ULONG bytes, ULONG *offset, ULONG *length)
+#include "PujjoParentLoader.h"
+#include "PujjoParentLoader.inl"
+
+NTSTATUS PjValidateImage(PUCHAR image, ULONG bytes, ULONG *offset, ULONG *length, USHORT *version)
 {
     SOF_FW_IMAGE_INFO info;
     NTSTATUS status = SofVerifyAdlNIpc4Candidate(image, bytes);
@@ -1278,6 +1281,10 @@ NTSTATUS PjValidateImage(PUCHAR image, ULONG bytes, ULONG *offset, ULONG *length
     if (info.MajorVersion != 2 || info.MinorVersion != 12 ||
         info.HotfixVersion != 0 || info.BuildVersion != 1)
         return STATUS_INVALID_IMAGE_FORMAT;
+    version[0] = info.MajorVersion;
+    version[1] = info.MinorVersion;
+    version[2] = info.HotfixVersion;
+    version[3] = info.BuildVersion;
     *offset = info.PayloadOffset;
     *length = info.PayloadSize;
     return STATUS_SUCCESS;

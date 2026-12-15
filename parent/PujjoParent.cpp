@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 #include "driver.h"
 #include "PujjoDmaPlan.h"
+#include "PujjoParentLoader.h"
 
 extern "C" {
 NTSTATUS PjMapPrivate(PDMA_ADAPTER, ULONG, BOOLEAN, BOOLEAN, SOF_MDL_DMA_BUFFER *);
 VOID PjUnmapPrivate(PDMA_ADAPTER, SOF_MDL_DMA_BUFFER *);
-NTSTATUS PjValidateImage(PUCHAR, ULONG, ULONG *, ULONG *);
 }
 
 // Lock order: passive lifecycle mutex, then the parent's interrupt lock.
@@ -24,6 +24,11 @@ static volatile LONG64 nextEpoch;
 static BOOLEAN Lost(PFDO_CONTEXT f)
 {
     return InterlockedCompareExchange(&f->Parent.Lost, 0, 0) != 0;
+}
+
+static BOOLEAN Closing(PFDO_CONTEXT f)
+{
+    return InterlockedCompareExchange(&f->Parent.Closing, 0, 0) != 0;
 }
 
 // There is no supported containment owner yet. This denies even controller
@@ -73,7 +78,7 @@ NTSTATUS PjPrepare(PFDO_CONTEXT f)
     PJ_PARENT &p = f->Parent;
     ULONG inSlot, outSlot, lastSlot, regs = 0;
     DEVICE_DESCRIPTION desc = {};
-    if (p.Exposed || p.Adapter || Lost(f) || !f->streams || f->venId != 0x8086 || f->devId != 0x54c8 ||
+    if (p.Exposed || p.BootPublished || p.BootFault || p.Adapter || Lost(f) || !f->streams || f->venId != 0x8086 || f->devId != 0x54c8 ||
         f->numStreams != f->captureStreams + f->playbackStreams ||
         !pj_hda_stream_slot(f->captureStreams, f->playbackStreams, 1, 0, f->m_BAR0.Len, &inSlot) ||
         !pj_hda_stream_slot(f->captureStreams, f->playbackStreams, 0, 0, f->m_BAR0.Len, &outSlot) ||
@@ -113,8 +118,10 @@ NTSTATUS PjPrepare(PFDO_CONTEXT f)
 NTSTATUS PjOnline(PFDO_CONTEXT f)
 {
     Guard guard(f);
-    if (Lost(f) || !f->Parent.Adapter || !f->ControllerEnabled)
+    if (Lost(f) || f->Parent.BootPublished || f->Parent.BootFault ||
+        !f->Parent.Adapter || !f->ControllerEnabled)
         return STATUS_DEVICE_NOT_READY;
+    InterlockedExchange(&f->Parent.Closing, 0);
     f->Parent.Online = TRUE;
     return STATUS_SUCCESS;
 }
@@ -162,33 +169,37 @@ static void DrainCallback(PFDO_CONTEXT f)
     KeFlushQueuedDpcs();
 }
 
-// Lifecycle held. All ADSP mappings are private. A future publication path
-// needs a separate epoch-bound retirement implementation before this point.
+// Lifecycle held. A BDL write exposes its entire pair, even if RUN fails.
+// Detaching a descriptor does not complete outstanding PCI transactions.
 static void DropLease(PFDO_CONTEXT f)
 {
     PJ_PARENT &p = f->Parent;
     if (!p.IdleHeld) return;
     DrainCallback(f);
-    Unmap(p, &p.SinkBdl);
-    Unmap(p, &p.Sink);
-    Unmap(p, &p.FirmwareBdl);
-    Unmap(p, &p.Firmware);
-    WdfInterruptAcquireLock(f->Interrupt);
-    f->streams[p.Capture].Reserved = f->streams[p.Playback].Reserved = FALSE;
-    WdfInterruptReleaseLock(f->Interrupt);
+    if (!(p.BootPublished & (1u << p.Capture))) {
+        Unmap(p, &p.SinkBdl);
+        Unmap(p, &p.Sink);
+    }
+    if (!(p.BootPublished & (1u << p.Playback))) {
+        Unmap(p, &p.FirmwareBdl);
+        Unmap(p, &p.Firmware);
+        p.FirmwareBytes = 0;
+    }
+    if (!p.BootPublished && !p.BootFault) {
+        WdfInterruptAcquireLock(f->Interrupt);
+        f->streams[p.Capture].Reserved = f->streams[p.Playback].Reserved = FALSE;
+        WdfInterruptReleaseLock(f->Interrupt);
+    }
     p.IdleHeld = FALSE;
     WdfDeviceResumeIdle(f->WdfDevice);
 }
 
-static NTSTATUS Stage(PVOID ctx, const UCHAR *image, ULONG bytes, PJ_TOKEN *token)
+static NTSTATUS StageLocked(PFDO_CONTEXT f, const UCHAR *image, ULONG bytes, PJ_TOKEN *token)
 {
-    if (!ctx || !image || !token || !bytes || bytes > PJ_DMA_MAX_BYTES)
-        return STATUS_INVALID_PARAMETER;
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
-    auto f = (PFDO_CONTEXT)ctx;
-    Guard guard(f);
     PJ_PARENT &p = f->Parent;
-    if (!p.Online || Lost(f) || !p.Adapter) return STATUS_DEVICE_NOT_READY;
+    if (!image || !token || !bytes || bytes > PJ_DMA_MAX_BYTES) return STATUS_INVALID_PARAMETER;
+    if (!p.Online || Closing(f) || Lost(f) || !p.Adapter || p.BootPublished || p.BootFault)
+        return STATUS_DEVICE_NOT_READY;
     if (p.IdleHeld) return STATUS_DEVICE_BUSY;
     if (p.Token.Generation == MAXUINT64) return STATUS_INTEGER_OVERFLOW;
 
@@ -208,7 +219,7 @@ static NTSTATUS Stage(PVOID ctx, const UCHAR *image, ULONG bytes, PJ_TOKEN *toke
     auto copy = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, bytes, SKLHDAUDBUS_POOL_TAG);
     if (copy) {
         RtlCopyMemory(copy, image, bytes);
-        status = PjValidateImage(copy, bytes, &offset, &length);
+        status = PjValidateImage(copy, bytes, &offset, &length, p.ExpectedVersion);
         if (status == STATUS_SUCCESS && (offset >= bytes || length != bytes - offset))
             status = STATUS_INVALID_IMAGE_FORMAT;
         if (status == STATUS_SUCCESS)
@@ -219,11 +230,25 @@ static NTSTATUS Stage(PVOID ctx, const UCHAR *image, ULONG bytes, PJ_TOKEN *toke
             RtlCopyMemory(p.Firmware.SystemAddress, copy + offset, length);
         ExFreePoolWithTag(copy, SKLHDAUDBUS_POOL_TAG);
     } else status = STATUS_INSUFFICIENT_RESOURCES;
+    if (Closing(f)) status = STATUS_DEVICE_NOT_READY;
     if (Lost(f)) status = STATUS_NO_SUCH_DEVICE;
     if (status != STATUS_SUCCESS) DropLease(f);
-    else *token = p.Token;
+    else {
+        p.FirmwareBytes = length;
+        *token = p.Token;
+    }
     return status;
 }
+
+static NTSTATUS Stage(PVOID ctx, const UCHAR *image, ULONG bytes, PJ_TOKEN *token)
+{
+    if (!ctx || KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
+    auto f = (PFDO_CONTEXT)ctx;
+    Guard guard(f);
+    return StageLocked(f, image, bytes, token);
+}
+
+#include "PujjoBoot.inl"
 
 static BOOLEAN Owns(PFDO_CONTEXT f, PJ_TOKEN token)
 {
@@ -244,7 +269,8 @@ static NTSTATUS Release(PVOID ctx, PJ_TOKEN token)
 
 static NTSTATUS SetCallback(PFDO_CONTEXT f, PADSP_INTERRUPT_CALLBACK cb, PVOID arg)
 {
-    if (!f->Parent.Online || Lost(f)) return STATUS_DEVICE_NOT_READY;
+    if (!f->Parent.Online || Closing(f) || Lost(f) || f->Parent.BootPublished || f->Parent.BootFault)
+        return STATUS_DEVICE_NOT_READY;
     WdfInterruptAcquireLock(f->Interrupt);
     NTSTATUS status = STATUS_SUCCESS;
     if (Lost(f)) status = STATUS_NO_SUCH_DEVICE;
@@ -278,6 +304,7 @@ NTSTATUS PjLegacyInterrupt(PFDO_CONTEXT f, PADSP_INTERRUPT_CALLBACK cb, PVOID ar
 VOID PjRevoke(PFDO_CONTEXT f, BOOLEAN lost)
 {
     if (lost) InterlockedExchange(&f->Parent.Lost, 1);
+    InterlockedExchange(&f->Parent.Closing, 1);
     Guard guard(f);
     if (!f->Parent.Online) return;
     f->Parent.Online = FALSE;
@@ -290,7 +317,7 @@ NTSTATUS PjReleaseHardware(PFDO_CONTEXT f)
     PjRevoke(f, FALSE);
     Guard guard(f);
     PJ_PARENT &p = f->Parent;
-    if (p.Exposed) return STATUS_DEVICE_NOT_READY;
+    if (p.Exposed || p.BootPublished) return STATUS_DEVICE_NOT_READY;
     if (!p.Adapter) return STATUS_SUCCESS;
     for (ULONG i = f->numStreams; i; --i) {
         HDAC_STREAM &s = f->streams[i-1];
@@ -311,6 +338,18 @@ NTSTATUS PjReleaseHardware(PFDO_CONTEXT f)
 
 static VOID NTAPI Ref(PVOID ctx) { WdfObjectReference(((PFDO_CONTEXT)ctx)->WdfDevice); }
 static VOID NTAPI Deref(PVOID ctx) { WdfObjectDereference(((PFDO_CONTEXT)ctx)->WdfDevice); }
+
+PJ_BOOT_INTERFACE PjBootInterface(PFDO_CONTEXT f)
+{
+    PJ_BOOT_INTERFACE api = {};
+    api.Header.Size = sizeof(api);
+    api.Header.Version = 3;
+    api.Header.Context = f;
+    api.Header.InterfaceReference = Ref;
+    api.Header.InterfaceDereference = Deref;
+    api.LoadFirmware = LoadFirmware;
+    return api;
+}
 
 PJ_STAGE_INTERFACE PjInterface(PFDO_CONTEXT f)
 {

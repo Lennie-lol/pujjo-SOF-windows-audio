@@ -7,6 +7,32 @@
 #include <mutex>
 #include <atomic>
 using ULONG = uint32_t;
+using USHORT = uint16_t;
+struct LARGE_INTEGER { int64_t QuadPart; };
+#define STATUS_IO_DEVICE_ERROR -13
+#define STATUS_DEVICE_PROTOCOL_ERROR -14
+#define STATUS_REVISION_MISMATCH -15
+#define STATUS_IO_TIMEOUT -16
+#define KeMemoryBarrier() std::atomic_thread_fence(std::memory_order_seq_cst)
+inline uint64_t ticks;
+inline uint64_t KeQueryInterruptTime() { return ticks; }
+inline void KeDelayExecutionThread(int, bool, LARGE_INTEGER *delay) { ticks -= delay->QuadPart; }
+#define KernelMode 0
+using AccessHook = void (*)(void *, unsigned, ULONG, bool);
+inline AccessHook accessHook;
+template<typename T> T readReg(T *ptr) {
+    if (accessHook) accessHook(ptr, sizeof(T), 0, false);
+    T v; memcpy(&v, ptr, sizeof(v)); return v;
+}
+template<typename T> void writeReg(T *ptr, T v) {
+    if (accessHook) accessHook(ptr, sizeof(T), v, true);
+    else memcpy(ptr, &v, sizeof(v));
+}
+#define READ_REGISTER_ULONG(p) readReg(p)
+#define READ_REGISTER_UCHAR(p) readReg(p)
+#define WRITE_REGISTER_UCHAR(p,v) writeReg(p,v)
+#define WRITE_REGISTER_USHORT(p,v) writeReg(p,v)
+#define WRITE_REGISTER_ULONG(p,v) writeReg(p,v)
 using UINT64 = uint64_t;
 using LONG64 = int64_t;
 using LONG = int32_t;
@@ -90,7 +116,8 @@ struct _FDO_CONTEXT {
     ULONG venId, devId, numStreams, captureStreams, playbackStreams;
     ULONG captureIndexOff, playbackIndexOff;
     BOOLEAN is64BitOK, ControllerEnabled;
-    struct { ULONG Len; } m_BAR0;
+    struct { ULONG Len; struct { PUCHAR baseptr; } Base; } m_BAR0, m_BAR4;
+    PUCHAR ppcap, spbcap;
     void *WdfDevice, *posbuf;
     std::mutex Interrupt;
     HDAC_STREAM *streams;

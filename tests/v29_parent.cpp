@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "driver.h"
 #include <thread>
+#include "PujjoParentLoader.h"
+#include "PujjoParentLoader.inl"
 static _FDO_CONTEXT f{};
 static HDAC_STREAM streams[10]{};
 static int maps, live, putCount, failAt, aliasAt, lossAt;
@@ -24,7 +26,7 @@ extern "C" NTSTATUS PjMapPrivate(PDMA_ADAPTER a, ULONG n, BOOLEAN wide,
     m->MappedBytes=(n+4095u)&~4095u;
     m->SystemAddress=m->Pages=calloc(1,m->MappedBytes);
     m->LogicalAddress.QuadPart=maps==aliasAt ? f.Parent.Corb.LogicalAddress.QuadPart :
-        0x300000000ULL + 0x10000ULL*maps;
+        0x300000000ULL + 0x100000ULL*maps;
     m->MappingCreated=true;
     ++live;
     return 0;
@@ -34,8 +36,9 @@ extern "C" void PjUnmapPrivate(PDMA_ADAPTER a, SOF_MDL_DMA_BUFFER *m)
     assert(!locked && a==&adapter && m->MappingCreated && live>0);
     free(m->Pages); *m={}; --live;
 }
-extern "C" NTSTATUS PjValidateImage(PUCHAR image, ULONG n, ULONG *offset, ULONG *length)
+extern "C" NTSTATUS PjValidateImage(PUCHAR image, ULONG n, ULONG *offset, ULONG *length, USHORT *version)
 {
+    version[0]=2; version[1]=12; version[2]=0; version[3]=1;
     if(n!=1024 || image[0]!=5) return -20;
     *offset=128; *length=n-128; return 0;
 }
@@ -50,6 +53,8 @@ int main()
         streams[i].streamTag=(i<7?i:i-7)+1;
     }
     assert(PjControllerAdmission(&f)==STATUS_NOT_SUPPORTED);
+    PJ_BOOT_INTERFACE boot=PjBootInterface(&f);
+    assert(boot.Header.Version==3 && boot.Header.Context==&f);
     PJ_STAGE_INTERFACE api=PjInterface(&f);
     assert(api.Header.Version==2 && api.Header.Context==&f);
     api.Header.InterfaceReference(&f);
@@ -74,6 +79,11 @@ int main()
     idleStatus=1; assert(stage()!=0 && !idle); idleStatus=0;
     assert(stage()==-20 && live==13 && !idle);
     image[0]=5; image[128]=99;
+    PJ_BOOT_RESULT result{};
+    int before=maps;
+    assert(boot.LoadFirmware(&f,image,sizeof(image),&result)==STATUS_NOT_SUPPORTED);
+    assert(result.ExchangeStatus==STATUS_NOT_SUPPORTED && !result.PublishedMask);
+    assert(maps==before && !idle);
     for(int i=1;i<=4;++i) {
         failAt=maps+i; assert(stage()!=0 && live==13 && !idle && !streams[7].Reserved);
     }

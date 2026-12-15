@@ -92,23 +92,31 @@ index 13d1d58..f06c466 100644
  
  NTSTATUS ADSPCleanupDSP(_In_ PVOID _context, _In_ HANDLE Handle) {
 diff --git a/sklhdaudbus/buspdo.cpp b/sklhdaudbus/buspdo.cpp
-index b7769e2..bbaa416 100644
+index b7769e2..820fe07 100644
 --- a/sklhdaudbus/buspdo.cpp
 +++ b/sklhdaudbus/buspdo.cpp
-@@ -512,6 +512,12 @@ Bus_CreatePdo(
-             &GUID_ADSP_BUS_INTERFACE,
-             NULL);
-         status = WdfDeviceAddQueryInterface(hChild, &qiConfig);
-+        if (!NT_SUCCESS(status)) return status;
-+
+@@ -506,11 +506,15 @@ Bus_CreatePdo(
+     WdfDeviceSetPowerCapabilities(hChild, &powerCaps);
+ 
+     if (Desc->CodecIds.IsDSP) {
+-        ADSP_BUS_INTERFACE busInterface = ADSP_BusInterface(pdoData);
+-        WDF_QUERY_INTERFACE_CONFIG_INIT(&qiConfig,
+-            (PINTERFACE)&busInterface,
+-            &GUID_ADSP_BUS_INTERFACE,
+-            NULL);
++        // A legacy GetResources would hand a second owner both BARs.
 +        PJ_STAGE_INTERFACE stage = PjInterface(pdoData->FdoContext);
 +        WDF_QUERY_INTERFACE_CONFIG_INIT(&qiConfig, &stage.Header,
 +            &GUID_PUJJO_PRIVATE_STAGE, NULL);
 +        status = WdfDeviceAddQueryInterface(hChild, &qiConfig);
++        if (!NT_SUCCESS(status)) return status;
++        PJ_BOOT_INTERFACE boot = PjBootInterface(pdoData->FdoContext);
++        WDF_QUERY_INTERFACE_CONFIG_INIT(&qiConfig, &boot.Header,
++            &GUID_PUJJO_PRIVATE_BOOT, NULL);
+         status = WdfDeviceAddQueryInterface(hChild, &qiConfig);
      }
      else {
-         HDAUDIO_BUS_INTERFACE busInterface = HDA_BusInterface(pdoData);
-@@ -526,16 +532,7 @@ Bus_CreatePdo(
+@@ -526,16 +530,7 @@ Bus_CreatePdo(
              return status;
          }
  
@@ -938,10 +946,10 @@ index 1b7f3db..d8e7108 100644
  #include "common.ver"
 \ No newline at end of file
 diff --git a/sklhdaudbus/sklhdaudbus.vcxproj b/sklhdaudbus/sklhdaudbus.vcxproj
-index e7a10c8..8f85128 100644
+index e7a10c8..2ebe887 100644
 --- a/sklhdaudbus/sklhdaudbus.vcxproj
 +++ b/sklhdaudbus/sklhdaudbus.vcxproj
-@@ -134,12 +134,23 @@
+@@ -134,12 +134,24 @@
        <FileDigestAlgorithm>SHA256</FileDigestAlgorithm>
      </DriverSign>
    </ItemDefinitionGroup>
@@ -964,6 +972,7 @@ index e7a10c8..8f85128 100644
 -    <FilesToPackage Include="@(Inf->'%(CopyOutput)')" Condition="'@(Inf)'!=''" />
 +    <ClCompile Include="$(PujjoRoot)\parent\PujjoParent.cpp" />
 +    <ClCompile Include="$(PujjoRoot)\src\driver\PujjoDmaPlan.c" />
++    <ClCompile Include="$(PujjoRoot)\src\driver\PujjoIpc4Protocol.c" />
 +    <ClCompile Include="$(PujjoRoot)\src\driver\Loader.c">
 +      <PreprocessorDefinitions>PUJJO_PARENT_STAGING_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
 +    </ClCompile>

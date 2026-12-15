@@ -20,9 +20,12 @@ with tempfile.TemporaryDirectory() as d:
     obj = tmp / "plan.o"
     subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-c",
                     str(src / "PujjoDmaPlan.c"), "-o", str(obj)], check=True)
+    protocol = tmp / "protocol.o"
+    subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-c",
+                    str(src / "PujjoIpc4Protocol.c"), "-o", str(protocol)], check=True)
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra",
                     "-Werror", "-pthread", "-I"+d, "-I"+str(root/"parent"), "-I"+str(src),
                     str(root/"parent/PujjoParent.cpp"), str(root/"tests/v29_parent.cpp"),
-                    str(obj), "-o", str(exe)], check=True, timeout=90)
+                    str(obj), str(protocol), "-o", str(exe)], check=True, timeout=90)
     subprocess.run([str(exe)], check=True, timeout=25)
 print("PASS: PCI requester, directional maps, lease races, ISR drain and loss paths")
