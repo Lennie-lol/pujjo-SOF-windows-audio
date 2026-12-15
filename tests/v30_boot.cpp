@@ -4,6 +4,49 @@
 #include <cstdio>
 #include <string>
 
+// Exercise child preparation, D0 and interface lifetime without mocking
+// admission. The public entry must fail before attempting to open a file.
+using WDFDEVICE = void *;
+using WDFCMRESLIST = void *;
+using WDF_POWER_DEVICE_STATE = int;
+#define WdfPowerDeviceD3Final 5
+#define UNREFERENCED_PARAMETER(v) ((void)(v))
+#define DbgPrintEx(...) ((void)0)
+#define PjChild(d) ((PJ_BOOT_CHILD *)(d))
+static bool board, wrongVersion;
+static int queried, GUID_PUJJO_PRIVATE_BOOT;
+static bool PujjoBoardIdentityMatches() { return board; }
+static NTSTATUS WdfFdoQueryForInterface(WDFDEVICE, int *id, INTERFACE *header,
+                                        USHORT bytes, USHORT version, PVOID extra) {
+    assert(id==&GUID_PUJJO_PRIVATE_BOOT && version==3 && bytes==sizeof(PJ_BOOT_INTERFACE) && !extra);
+    auto api=PjBootInterface(&f);
+    api.Header.InterfaceReference(api.Header.Context);
+    if(wrongVersion) api.Header.Version=2;
+    memcpy(header,&api,bytes);
+    ++queried;
+    return STATUS_SUCCESS;
+}
+#include "callbacks.inl"
+static void checkChild() {
+    PJ_BOOT_CHILD child{};
+    assert(PjPrepareChild(&child,nullptr,nullptr)==STATUS_NOT_SUPPORTED && !queried);
+    board=true;wrongVersion=true;
+    assert(PjPrepareChild(&child,nullptr,nullptr)==STATUS_DEVICE_CONFIGURATION_ERROR && refs==1);
+    assert(!PjReleaseChild(&child,nullptr) && !refs);
+    wrongVersion=false;
+    assert(!PjPrepareChild(&child,nullptr,nullptr) && refs==1);
+    assert(PjEnterChild(&child,3)==STATUS_DEVICE_NOT_READY);
+    assert(PjEnterChild(&child,WdfPowerDeviceD3Final)==STATUS_NOT_SUPPORTED);
+    assert(PjEnterChild(&child,WdfPowerDeviceD3Final)==STATUS_DEVICE_NOT_READY);
+    assert(!PjReleaseChild(&child,nullptr) && !refs);
+    child={};
+    assert(!PjPrepareChild(&child,nullptr,nullptr));
+    PjLostChild(&child);
+    assert(PjEnterChild(&child,WdfPowerDeviceD3Final)==STATUS_DEVICE_NOT_READY);
+    assert(!PjReleaseChild(&child,nullptr) && !PjReleaseChild(&child,nullptr) && !refs);
+    puts("PASS: client identity, v3 query, denied D0, no retry, child loss and balanced references");
+}
+
 static UCHAR image[707036];
 static constexpr ULONG offset = 2524, bytes = sizeof(image)-offset;
 // CNG and the manifest parser have independent pinned-file tests. This
@@ -21,7 +64,7 @@ enum Mode {
     staleReady, badReady, duplicateReady, noReady, noPurge, noEnter, noDone, noReply,
     lostLow, lostCapture, lostAck, lostMailbox, closing, stuckRun, foreignBdl,
     brokenReset, badCapability, staleStatus, timeoutFlush, staleBase, badPosition,
-    irqOwner, busySibling, readFailure, halted, failedPower, last
+    irqOwner, busySibling, readFailure, halted, failedPower, extraStream, syncSet, changedGcap, last
 };
 alignas(8) UCHAR hda[0x4000], dsp[0x100000];
 Mode mode;
@@ -101,6 +144,7 @@ void io(void *ptr,unsigned width,ULONG value,bool write) {
             assert(value==busy && !(get(dsp+0xc0)&busy));
             ++ackCount;
             if(mode==duplicateReady) ready();
+            if(ackCount==2 && mode==changedGcap) set(hda,0x4701);
             if(ackCount==2) memset(dsp+0x81000,0xee,16); // ACK invalidates the inbox
         } else if(i==0xd8) {
             assert(ackCount==1 && value==0x20701000);
@@ -175,9 +219,11 @@ void execute(Mode test) {
     assert(!PjPrepare(&f));
     f.ControllerEnabled=true; p.Exposed=true;
     assert(!PjOnline(&f));
-    set(hda+8,1);set(hda+0x70,p.Position.LogicalAddress.LowPart); set(hda+0x74,3);
+    set(hda,0x3701);set(hda+8,1);set(hda+0x70,p.Position.LogicalAddress.LowPart); set(hda+0x74,3);
     set(f.ppcap,3u<<16); set(f.spbcap,4u<<16);
     hda[0x1048]=0x82;
+    if(mode==extraStream) set(hda,0x3709);
+    if(mode==syncSet) set(hda+0x38,128);
     if(mode==badCapability) f.spbcap=hda+0x3ffc;
     if(mode==badPosition) set(hda+0x70,0);
     if(mode==staleStatus) set(hda+0x10,2);
@@ -228,7 +274,8 @@ void execute(Mode test) {
     if(mode==closing) assert(r.ExchangeStatus!=STATUS_SUCCESS && !queries && r.PipelineFlushed);
     if(mode==foreignBdl || mode==stuckRun)
         assert(r.DetachedMask==1 && !flushed && r.ShutdownStatus!=0);
-    if(mode==busySibling || mode==badCapability || mode==staleStatus ||
+    if(mode==changedGcap) assert(!flushed && r.ShutdownStatus && r.VersionAcknowledged);
+    if(mode==extraStream || mode==syncSet || mode==busySibling || mode==badCapability || mode==staleStatus ||
        mode==staleBase || mode==badPosition || mode==irqOwner)
         assert(live==13 && !p.BootPublished && !streams[0].Reserved && !streams[7].Reserved);
     if(p.BootPublished) {
@@ -254,6 +301,7 @@ int main(int argc,char **argv) {
         auto file=fopen(argv[1],"rb"); assert(file);
         assert(fread(image,1,sizeof(image),file)==sizeof(image)); fclose(file);
     } else memset(image+offset,0x56,bytes);
+    checkChild();
     for(int i=normal;i<last;i++) execute((Mode)i);
     printf("PASS: %d parent cases, %s payload, simulated ROM, FW_READY, FW_CONFIG 2.12.0.1, shutdown and retention\n",
            (int)last,argc==2?"pinned RI":"synthetic");

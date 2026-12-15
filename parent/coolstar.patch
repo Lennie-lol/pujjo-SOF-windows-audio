@@ -946,10 +946,10 @@ index 1b7f3db..d8e7108 100644
  #include "common.ver"
 \ No newline at end of file
 diff --git a/sklhdaudbus/sklhdaudbus.vcxproj b/sklhdaudbus/sklhdaudbus.vcxproj
-index e7a10c8..c07e820 100644
+index e7a10c8..d1d4e8c 100644
 --- a/sklhdaudbus/sklhdaudbus.vcxproj
 +++ b/sklhdaudbus/sklhdaudbus.vcxproj
-@@ -134,12 +134,27 @@
+@@ -134,12 +134,31 @@
        <FileDigestAlgorithm>SHA256</FileDigestAlgorithm>
      </DriverSign>
    </ItemDefinitionGroup>
@@ -962,7 +962,11 @@ index e7a10c8..c07e820 100644
 +      <AdditionalIncludeDirectories>$(ProjectDir);$(PujjoRoot)\parent;$(PujjoRoot)\include;$(PujjoRoot)\include\sof;$(PujjoRoot)\include\compat;$(PujjoRoot)\src\driver;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
 +      <WppEnabled>false</WppEnabled>
 +    </ClCompile>
-+    <Link><AdditionalDependencies>cng.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
++    <Link>
++      <AdditionalDependencies>cng.lib;%(AdditionalDependencies)</AdditionalDependencies>
++      <GenerateMapFile>true</GenerateMapFile>
++      <MapFileName>$(OutDir)pujjo_parent_review.map</MapFileName>
++    </Link>
 +  </ItemDefinitionGroup>
    <ItemGroup>
 -    <Inf Include="sklhdaudbus.inf" />

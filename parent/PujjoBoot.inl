@@ -33,6 +33,12 @@ class ParentBoot {
         if (v == 0xffffffffu) InterlockedExchange(&p.Lost, 1);
         return v;
     }
+    USHORT Read16(PUCHAR address) {
+        if (State() != STATUS_SUCCESS) return 0;
+        USHORT v = READ_REGISTER_USHORT((USHORT *)address);
+        if (v == 0xffffu) InterlockedExchange(&p.Lost, 1);
+        return v;
+    }
     void Write(PUCHAR address, ULONG v) {
         if (State() == STATUS_SUCCESS) WRITE_REGISTER_ULONG((ULONG *)address, v);
     }
@@ -159,7 +165,9 @@ class ParentBoot {
         return State();
     }
     NTSTATUS Start(ULONG slot) {
-        if (!CheckStream(slot, false)) return STATUS_IO_DEVICE_ERROR;
+        if (!CheckStream(slot, false) || (Read(hda + 0x38) & pairMask))
+            return STATUS_IO_DEVICE_ERROR;
+        if (slot == out && !Quiet()) return STATUS_DEVICE_PROTOCOL_ERROR;
         Write16(Sd(slot), run);
         NTSTATUS s = Wait(Sd(slot), run | srst, run, 20);
         if (s == STATUS_SUCCESS && !CheckStream(slot, true)) return STATUS_IO_DEVICE_ERROR;
@@ -229,7 +237,13 @@ class ParentBoot {
             State() == STATUS_SUCCESS;
     }
     bool Stopped() {
-        if (!PositionOwned()) return false;
+        // GCAP also describes bidirectional streams. This parent manages
+        // dedicated descriptors only, so reject any unaccounted engine.
+        ULONG caps = Read16(hda);
+        if ((caps & 0xf8u) || ((caps >> 8) & 15u) != f->captureStreams ||
+            (caps >> 12) != f->playbackStreams || (caps & 1u) != (ULONG)!!f->is64BitOK ||
+            f->numStreams != f->captureStreams + f->playbackStreams ||
+            (Read(hda + 0x38) & pairMask) || !PositionOwned()) return false;
         for (ULONG i = 0; i < f->numStreams; ++i) {
             if (!f->streams[i].Reserved || !Idle(i)) return false;
         }
@@ -239,17 +253,21 @@ class ParentBoot {
     // The FDO continues to own the position mapping and both command rings.
     NTSTATUS FlushPipelines() {
         ULONG gctl = Read(hda + 8);
-        if ((gctl & 3) != 1 || (Read(hda + 0x10) & 2) || !Stopped())
+        if ((gctl & 3) != 1 || (Read16(hda + 0x10) & 2) || !Stopped())
             return STATUS_DEVICE_NOT_READY;
         Write(hda + 8, gctl | 2);
-        NTSTATUS s = Wait(hda + 0x10, 2, 2, 100);
-        if (s != STATUS_SUCCESS) return s;
+        UINT64 start = KeQueryInterruptTime();
+        while (!(Read16(hda + 0x10) & 2)) {
+            if (State() != STATUS_SUCCESS) return State();
+            if (Expired(start, 100)) return STATUS_IO_TIMEOUT;
+            Pause();
+        }
         ULONG observed = Read(hda + 8);
         if ((observed & ~2u) != gctl || !Stopped()) return STATUS_IO_DEVICE_ERROR;
         if (observed & 2) Write(hda + 8, gctl);
-        if (Read(hda + 8) != gctl || !(Read(hda + 0x10) & 2)) return STATUS_IO_DEVICE_ERROR;
+        if (Read(hda + 8) != gctl || !(Read16(hda + 0x10) & 2)) return STATUS_IO_DEVICE_ERROR;
         Write16(hda + 0x10, 2); // W1C only the completion we just requested
-        if ((Read(hda + 0x10) & 2) || Read(hda + 8) != gctl || !Stopped())
+        if ((Read16(hda + 0x10) & 2) || Read(hda + 8) != gctl || !Stopped())
             return STATUS_IO_DEVICE_ERROR;
         result.PipelineFlushed = 1;
         return STATUS_SUCCESS;
@@ -259,7 +277,7 @@ class ParentBoot {
             !Capability(pp, 3, 8) || !Capability(spb, 4, 0x44) ||
             ((SIZE_T)pp < (SIZE_T)spb + 0x44 && (SIZE_T)spb < (SIZE_T)pp + 8))
             return STATUS_DEVICE_CONFIGURATION_ERROR;
-        if ((Read(hda + 8) & 3) != 1 || (Read(hda + 0x10) & 2) || (Read(hda + 0x20) & pairMask) ||
+        if ((Read(hda + 8) & 3) != 1 || (Read16(hda + 0x10) & 2) || (Read(hda + 0x20) & pairMask) ||
             Read(pp + 4) || (Read(spb + 4) & pairMask) || Read(spb + 0x40) ||
             !Stopped()) return STATUS_DEVICE_BUSY;
         originalGuard = Guardband();

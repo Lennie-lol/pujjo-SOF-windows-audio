@@ -14,6 +14,11 @@ if os.environ.get('PUJJO_FIRMWARE_TEST_FILE'):
 with tempfile.TemporaryDirectory() as d:
     tmp = Path(d)
     (tmp / 'driver.h').write_bytes((root / 'tests/v29_parent_mock.h').read_bytes())
+    # Compile the real client callbacks against the same blocked provider.
+    client = (src / 'adsp/PujjoBootClient.c').read_text()
+    (tmp / 'callbacks.inl').write_text(
+        client[client.index('typedef struct _PJ_BOOT_CHILD'):client.index('WDF_DECLARE_CONTEXT')] +
+        client[client.index('static NTSTATUS PjPrepareChild('):client.index('static NTSTATUS PjAdd(')])
     flags = ['-Wall', '-Wextra', '-Werror', *shlex.split(os.environ.get('PJ_BOOT_FLAGS', ''))]
     objects = []
     for name in ('PujjoDmaPlan', 'PujjoIpc4Protocol'):

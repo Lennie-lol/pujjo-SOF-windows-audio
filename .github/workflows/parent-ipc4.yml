@@ -90,10 +90,24 @@ jobs:
             Get-ChildItem $out -Filter '*.log' | Copy-Item -Destination build-logs
           }
           foreach ($config in 'Debug','Release') {
+            $map = Join-Path $out "sklhdaudbus\x64\$config\pujjo_parent_review.map"
+            $symbols = 'PjBootInterface','PjControllerAdmission','SofLoadFirmwareFile','PjValidateImage','PjRunParentLoader','pj_ipc4_fw_version','pj_ipc4_large_config_get'
+            foreach ($symbol in $symbols) {
+              $found = Select-String -Path $map -SimpleMatch $symbol
+              if (!$found) { throw "Missing $symbol in $config parent link map" }
+              $found.Line | Out-File "build-logs/parent-$config-symbols.txt" -Append
+            }
             msbuild pujjo_ipc4_client.vcxproj /t:Rebuild /p:Platform=x64 "/p:Configuration=$config" /p:SignMode=Off /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:TargetPlatformVersion=10.0.26100.0 /v:minimal /fl "/flp:LogFile=build-logs/client-$config.log;Verbosity=normal"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             msbuild pujjo_rom_boot.vcxproj /t:Rebuild /p:Platform=x64 "/p:Configuration=$config" /p:SignMode=Off /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:TargetPlatformVersion=10.0.26100.0 /v:minimal /fl "/flp:LogFile=build-logs/rom-$config.log;Verbosity=normal"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $files = @(
+              (Join-Path $out "sklhdaudbus\x64\$config\pujjo_parent_review.sys"),
+              "bin\x64\$config\pujjo_ipc4_client.sys",
+              "bin\x64\$config\pujjo_rom_boot.sys"
+            )
+            Get-FileHash -LiteralPath $files -Algorithm SHA256 |
+              Select-Object Path,Hash | Export-Csv "build-logs/hashes-$config.csv" -NoTypeInformation
           }
       - name: Preserve build logs only
         if: always()

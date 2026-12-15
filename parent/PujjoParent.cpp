@@ -303,6 +303,8 @@ VOID PjRevoke(PFDO_CONTEXT f, BOOLEAN lost)
     Guard guard(f);
     if (!f->Parent.Online) return;
     f->Parent.Online = FALSE;
+    // Invalidate even a pre-stage file read spanning D0 exit/re-entry.
+    if (f->Parent.Token.Generation != MAXUINT64) ++f->Parent.Token.Generation;
     if (f->Parent.IdleHeld) DropLease(f);
     else DrainCallback(f);
 }

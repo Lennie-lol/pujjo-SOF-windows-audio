@@ -28,6 +28,7 @@ template<typename T> void writeReg(T *ptr, T v) {
     if (accessHook) accessHook(ptr, sizeof(T), v, true);
     else memcpy(ptr, &v, sizeof(v));
 }
+#define READ_REGISTER_USHORT(p) readReg(p)
 #define READ_REGISTER_ULONG(p) readReg(p)
 #define READ_REGISTER_UCHAR(p) readReg(p)
 #define WRITE_REGISTER_UCHAR(p,v) writeReg(p,v)
