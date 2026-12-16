@@ -1,7 +1,7 @@
 name: Pujjo IPC4 parent WDK
 on:
   push:
-    branches: [pujjo-v30-ipc4-boot]
+    branches: [pujjo-v31-boot-admission]
   workflow_dispatch:
 permissions:
   contents: read
@@ -91,7 +91,10 @@ jobs:
           }
           foreach ($config in 'Debug','Release') {
             $map = Join-Path $out "sklhdaudbus\x64\$config\pujjo_parent_review.map"
-            $symbols = 'PjBootInterface','PjControllerAdmission','SofLoadFirmwareFile','PjValidateImage','PjRunParentLoader','pj_ipc4_fw_version','pj_ipc4_large_config_get'
+            if (Select-String -Path $map -Pattern 'StartHDAController|HDAStartCorb|HDAStartRirb|hda_interrupt|hdac_stream_start|ADSPGetResources|HDAGraphicsPowerInterfaceCallback') {
+              throw "Unexpected shared-controller path in $config parent"
+            }
+            $symbols = 'PjPrepareBoot','PujjoBoardIdentityMatches','PjBootInterface','PjControllerAdmission','SofLoadFirmwareFile','PjValidateImage','PjRunParentLoader','pj_ipc4_fw_version','pj_ipc4_large_config_get'
             foreach ($symbol in $symbols) {
               $found = Select-String -Path $map -SimpleMatch $symbol
               if (!$found) { throw "Missing $symbol in $config parent link map" }

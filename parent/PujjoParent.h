@@ -10,6 +10,9 @@ struct PJ_PARENT {
     volatile LONG Lost, Closing;
     ULONG BootPublished, FirmwareBytes;
     USHORT ExpectedVersion[4];
+    BOOLEAN BootOnly;
+    BOOLEAN PositionPublished;
+    BOOLEAN PositionDetached;
     BOOLEAN BootFault;
     BOOLEAN Online;
     BOOLEAN IdleHeld;
@@ -25,6 +28,7 @@ struct _HDAC_STREAM;
 PJ_BOOT_INTERFACE PjBootInterface(_FDO_CONTEXT *);
 PJ_STAGE_INTERFACE PjInterface(_FDO_CONTEXT *);
 NTSTATUS PjPrepare(_FDO_CONTEXT *);
+NTSTATUS PjPrepareBoot(_FDO_CONTEXT *);
 NTSTATUS PjOnline(_FDO_CONTEXT *);
 VOID PjRevoke(_FDO_CONTEXT *, BOOLEAN);
 NTSTATUS PjReleaseHardware(_FDO_CONTEXT *);

@@ -92,34 +92,42 @@ index 13d1d58..f06c466 100644
  
  NTSTATUS ADSPCleanupDSP(_In_ PVOID _context, _In_ HANDLE Handle) {
 diff --git a/sklhdaudbus/buspdo.cpp b/sklhdaudbus/buspdo.cpp
-index b7769e2..820fe07 100644
+index b7769e2..a4ea99a 100644
 --- a/sklhdaudbus/buspdo.cpp
 +++ b/sklhdaudbus/buspdo.cpp
-@@ -506,11 +506,15 @@ Bus_CreatePdo(
+@@ -161,6 +161,7 @@ Bus_CreatePdo(
+ )
+ {
+     UNREFERENCED_PARAMETER(Device);
++    if (!Desc->CodecIds.IsDSP) return STATUS_NOT_SUPPORTED;
+ 
+     NTSTATUS                    status;
+     PPDO_DEVICE_DATA            pdoData = NULL;
+@@ -505,57 +506,10 @@ Bus_CreatePdo(
+ 
      WdfDeviceSetPowerCapabilities(hChild, &powerCaps);
  
-     if (Desc->CodecIds.IsDSP) {
+-    if (Desc->CodecIds.IsDSP) {
 -        ADSP_BUS_INTERFACE busInterface = ADSP_BusInterface(pdoData);
 -        WDF_QUERY_INTERFACE_CONFIG_INIT(&qiConfig,
 -            (PINTERFACE)&busInterface,
 -            &GUID_ADSP_BUS_INTERFACE,
 -            NULL);
-+        // A legacy GetResources would hand a second owner both BARs.
-+        PJ_STAGE_INTERFACE stage = PjInterface(pdoData->FdoContext);
-+        WDF_QUERY_INTERFACE_CONFIG_INIT(&qiConfig, &stage.Header,
-+            &GUID_PUJJO_PRIVATE_STAGE, NULL);
-+        status = WdfDeviceAddQueryInterface(hChild, &qiConfig);
-+        if (!NT_SUCCESS(status)) return status;
-+        PJ_BOOT_INTERFACE boot = PjBootInterface(pdoData->FdoContext);
-+        WDF_QUERY_INTERFACE_CONFIG_INIT(&qiConfig, &boot.Header,
-+            &GUID_PUJJO_PRIVATE_BOOT, NULL);
-         status = WdfDeviceAddQueryInterface(hChild, &qiConfig);
-     }
-     else {
-@@ -526,16 +530,7 @@ Bus_CreatePdo(
-             return status;
-         }
- 
+-        status = WdfDeviceAddQueryInterface(hChild, &qiConfig);
+-    }
+-    else {
+-        HDAUDIO_BUS_INTERFACE busInterface = HDA_BusInterface(pdoData);
+-
+-        WDF_QUERY_INTERFACE_CONFIG_INIT(&qiConfig,
+-            (PINTERFACE)&busInterface,
+-            &GUID_HDAUDIO_BUS_INTERFACE,
+-            NULL);
+-
+-        status = WdfDeviceAddQueryInterface(hChild, &qiConfig);
+-        if (!NT_SUCCESS(status)) {
+-            return status;
+-        }
+-
 -        HDAUDIO_BUS_INTERFACE_BDL busInterfaceBDL = HDA_BusInterfaceBDL(pdoData);
 -        WDF_QUERY_INTERFACE_CONFIG_INIT(&qiConfig,
 -            (PINTERFACE)&busInterfaceBDL,
@@ -130,10 +138,33 @@ index b7769e2..820fe07 100644
 -            return status;
 -        }
 -
-+        // No externally populated BDLs in this fork.
-         HDAUDIO_BUS_INTERFACE_V2 busInterface2 = HDA_BusInterfaceV2(pdoData);
-         WDF_QUERY_INTERFACE_CONFIG_INIT(&qiConfig,
-             (PINTERFACE)&busInterface2,
+-        HDAUDIO_BUS_INTERFACE_V2 busInterface2 = HDA_BusInterfaceV2(pdoData);
+-        WDF_QUERY_INTERFACE_CONFIG_INIT(&qiConfig,
+-            (PINTERFACE)&busInterface2,
+-            &GUID_HDAUDIO_BUS_INTERFACE_V2,
+-            NULL);
+-        status = WdfDeviceAddQueryInterface(hChild, &qiConfig);
+-        if (!NT_SUCCESS(status)) {
+-            return status;
+-        }
+-
+-        HDAUDIO_BUS_INTERFACE_V3 busInterface3 = HDA_BusInterfaceV3(pdoData);
+-        WDF_QUERY_INTERFACE_CONFIG_INIT(&qiConfig,
+-            (PINTERFACE)&busInterface3,
+-            &GUID_HDAUDIO_BUS_INTERFACE_V3,
+-            NULL);
+-        status = WdfDeviceAddQueryInterface(hChild, &qiConfig);
+-        if (!NT_SUCCESS(status)) {
+-            return status;
+-        }
+-    }
++    PJ_BOOT_INTERFACE boot = PjBootInterface(pdoData->FdoContext);
++    WDF_QUERY_INTERFACE_CONFIG_INIT(&qiConfig, &boot.Header,
++        &GUID_PUJJO_PRIVATE_BOOT, NULL);
++    status = WdfDeviceAddQueryInterface(hChild, &qiConfig);
+ 
+     return status;
+ }
 diff --git a/sklhdaudbus/driver.h b/sklhdaudbus/driver.h
 index b025c3d..5c8fb8f 100644
 --- a/sklhdaudbus/driver.h
@@ -946,7 +977,7 @@ index 1b7f3db..d8e7108 100644
  #include "common.ver"
 \ No newline at end of file
 diff --git a/sklhdaudbus/sklhdaudbus.vcxproj b/sklhdaudbus/sklhdaudbus.vcxproj
-index e7a10c8..d1d4e8c 100644
+index e7a10c8..f70ecd4 100644
 --- a/sklhdaudbus/sklhdaudbus.vcxproj
 +++ b/sklhdaudbus/sklhdaudbus.vcxproj
 @@ -134,12 +134,31 @@
@@ -963,7 +994,7 @@ index e7a10c8..d1d4e8c 100644
 +      <WppEnabled>false</WppEnabled>
 +    </ClCompile>
 +    <Link>
-+      <AdditionalDependencies>cng.lib;%(AdditionalDependencies)</AdditionalDependencies>
++      <AdditionalDependencies>Aux_Klib.lib;cng.lib;%(AdditionalDependencies)</AdditionalDependencies>
 +      <GenerateMapFile>true</GenerateMapFile>
 +      <MapFileName>$(OutDir)pujjo_parent_review.map</MapFileName>
 +    </Link>
@@ -986,3 +1017,25 @@ index e7a10c8..d1d4e8c 100644
    </ItemGroup>
    <ItemGroup>
      <ClInclude Include="adsp.h" />
+@@ -157,16 +176,13 @@
+     <ClInclude Include="trace.h" />
+   </ItemGroup>
+   <ItemGroup>
+-    <ClCompile Include="adsp.cpp" />
+     <ClCompile Include="buspdo.cpp" />
+-    <ClCompile Include="fdo.cpp" />
+-    <ClCompile Include="hdac_controller.cpp" />
+-    <ClCompile Include="hdac_stream.cpp" />
+-    <ClCompile Include="hdaudio.cpp" />
+-    <ClCompile Include="nhlt.cpp" />
+-    <ClCompile Include="sgpc.cpp" />
+     <ClCompile Include="sklhdaudbus.cpp" />
+-    <ClCompile Include="sof-tplg.cpp" />
++    <ClCompile Include="$(PujjoRoot)\parent\PujjoBootFdo.cpp" />
++    <ClCompile Include="$(PujjoRoot)\src\driver\PujjoBoardId.c" />
++    <ClCompile Include="$(PujjoRoot)\src\driver\PujjoBoardGuard.c">
++      <PreprocessorDefinitions>PUJJO_DSP_BOOT_DIAGNOSTIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
++    </ClCompile>
+   </ItemGroup>
+   <ItemGroup>
+     <ResourceCompile Include="sklhdaudbus.rc" />

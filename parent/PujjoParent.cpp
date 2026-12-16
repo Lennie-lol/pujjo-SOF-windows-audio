@@ -67,13 +67,13 @@ static void Unmap(PJ_PARENT &p, SOF_MDL_DMA_BUFFER *m)
 
 // Failure at any index is unwound by KMDF ReleaseHardware, including
 // PrepareHardware failure. All objects are private until D0 admission.
-NTSTATUS PjPrepare(PFDO_CONTEXT f)
+static NTSTATUS Prepare(PFDO_CONTEXT f, BOOLEAN bootOnly)
 {
     Guard guard(f);
     PJ_PARENT &p = f->Parent;
     ULONG inSlot, outSlot, lastSlot, regs = 0;
     DEVICE_DESCRIPTION desc = {};
-    if (p.Exposed || p.BootPublished || p.BootFault || p.Adapter || Lost(f) || !f->streams || f->venId != 0x8086 || f->devId != 0x54c8 ||
+    if (p.Exposed || p.PositionPublished || p.BootPublished || p.BootFault || p.Adapter || Lost(f) || !f->streams || f->venId != 0x8086 || f->devId != 0x54c8 ||
         f->numStreams != f->captureStreams + f->playbackStreams ||
         !pj_hda_stream_slot(f->captureStreams, f->playbackStreams, 1, 0, f->m_BAR0.Len, &inSlot) ||
         !pj_hda_stream_slot(f->captureStreams, f->playbackStreams, 0, 0, f->m_BAR0.Len, &outSlot) ||
@@ -96,6 +96,10 @@ NTSTATUS PjPrepare(PFDO_CONTEXT f)
     p.Playback = outSlot;
     p.Token.Epoch = InterlockedIncrement64(&nextEpoch);
     if (!p.Token.Epoch) return STATUS_INTEGER_OVERFLOW;
+    p.BootOnly = bootOnly;
+    // The isolated parent has no shared rings or per-codec descriptors.
+    // The adapter exists before the request, but no common buffer does.
+    if (bootOnly) return STATUS_SUCCESS;
     NTSTATUS status = Map(f, &p.Corb, PAGE_SIZE, FALSE);
     if (status == STATUS_SUCCESS) status = Map(f, &p.Rirb, PAGE_SIZE, TRUE);
     if (status == STATUS_SUCCESS) status = Map(f, &p.Position, PAGE_SIZE, TRUE);
@@ -110,11 +114,17 @@ NTSTATUS PjPrepare(PFDO_CONTEXT f)
     return STATUS_SUCCESS;
 }
 
+// Only the boot owner is wired into the review FDO. Retain the old
+// preparation entry for the original private staging regression suite.
+NTSTATUS PjPrepare(PFDO_CONTEXT f) { return Prepare(f, FALSE); }
+NTSTATUS PjPrepareBoot(PFDO_CONTEXT f) { return Prepare(f, TRUE); }
+
 NTSTATUS PjOnline(PFDO_CONTEXT f)
 {
     Guard guard(f);
     if (Lost(f) || f->Parent.BootPublished || f->Parent.BootFault ||
-        !f->Parent.Adapter || !f->ControllerEnabled)
+        f->Parent.PositionPublished || !f->Parent.Adapter ||
+        (f->Parent.BootOnly ? !!f->ControllerEnabled : !f->ControllerEnabled))
         return STATUS_DEVICE_NOT_READY;
     InterlockedExchange(&f->Parent.Closing, 0);
     f->Parent.Online = TRUE;
@@ -132,10 +142,10 @@ static BOOLEAN Reserve(PFDO_CONTEXT f)
 {
     PJ_PARENT &p = f->Parent;
     HDAC_STREAM &input = f->streams[p.Capture], &output = f->streams[p.Playback];
-    WdfInterruptAcquireLock(f->Interrupt);
+    if (!f->Parent.BootOnly) WdfInterruptAcquireLock(f->Interrupt);
     BOOLEAN ok = !Lost(f) && !f->dspInterruptCallback && Vacant(input) && Vacant(output);
     if (ok) input.Reserved = output.Reserved = TRUE;
-    WdfInterruptReleaseLock(f->Interrupt);
+    if (!f->Parent.BootOnly) WdfInterruptReleaseLock(f->Interrupt);
     return ok;
 }
 
@@ -157,6 +167,7 @@ static NTSTATUS Pair(PFDO_CONTEXT f, SOF_MDL_DMA_BUFFER *data,
 
 static void DrainCallback(PFDO_CONTEXT f)
 {
+    if (f->Parent.BootOnly) return; // no ISR, DPC or v2 client in this FDO
     WdfInterruptAcquireLock(f->Interrupt);
     f->dspInterruptCallback = NULL;
     f->dspInterruptContext = NULL;
@@ -171,6 +182,7 @@ static void DropLease(PFDO_CONTEXT f)
     PJ_PARENT &p = f->Parent;
     if (!p.IdleHeld) return;
     DrainCallback(f);
+    if (p.BootOnly && !p.PositionPublished) Unmap(p, &p.Position);
     if (!(p.BootPublished & (1u << p.Capture))) {
         Unmap(p, &p.SinkBdl);
         Unmap(p, &p.Sink);
@@ -181,9 +193,9 @@ static void DropLease(PFDO_CONTEXT f)
         p.FirmwareBytes = 0;
     }
     if (!p.BootPublished && !p.BootFault) {
-        WdfInterruptAcquireLock(f->Interrupt);
+        if (!f->Parent.BootOnly) WdfInterruptAcquireLock(f->Interrupt);
         f->streams[p.Capture].Reserved = f->streams[p.Playback].Reserved = FALSE;
-        WdfInterruptReleaseLock(f->Interrupt);
+        if (!f->Parent.BootOnly) WdfInterruptReleaseLock(f->Interrupt);
     }
     p.IdleHeld = FALSE;
     WdfDeviceResumeIdle(f->WdfDevice);
@@ -193,7 +205,7 @@ static NTSTATUS StageLocked(PFDO_CONTEXT f, const UCHAR *image, ULONG bytes, PJ_
 {
     PJ_PARENT &p = f->Parent;
     if (!image || !token || !bytes || bytes > PJ_DMA_MAX_BYTES) return STATUS_INVALID_PARAMETER;
-    if (!p.Online || Closing(f) || Lost(f) || !p.Adapter || p.BootPublished || p.BootFault)
+    if (!p.Online || Closing(f) || Lost(f) || !p.Adapter || p.BootPublished || p.PositionPublished || p.BootFault)
         return STATUS_DEVICE_NOT_READY;
     if (p.IdleHeld) return STATUS_DEVICE_BUSY;
     if (p.Token.Generation == MAXUINT64) return STATUS_INTEGER_OVERFLOW;
@@ -223,6 +235,8 @@ static NTSTATUS StageLocked(PFDO_CONTEXT f, const UCHAR *image, ULONG bytes, PJ_
             status = Pair(f, &p.Sink, &p.SinkBdl, PAGE_SIZE, TRUE);
         if (status == STATUS_SUCCESS)
             RtlCopyMemory(p.Firmware.SystemAddress, copy + offset, length);
+        if (status == STATUS_SUCCESS && p.BootOnly)
+            status = Map(f, &p.Position, PAGE_SIZE, TRUE);
         ExFreePoolWithTag(copy, SKLHDAUDBUS_POOL_TAG);
     } else status = STATUS_INSUFFICIENT_RESOURCES;
     if (Closing(f)) status = STATUS_DEVICE_NOT_READY;
@@ -240,6 +254,7 @@ static NTSTATUS Stage(PVOID ctx, const UCHAR *image, ULONG bytes, PJ_TOKEN *toke
     if (!ctx || KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
     auto f = (PFDO_CONTEXT)ctx;
     Guard guard(f);
+    if (f->Parent.BootOnly) return STATUS_NOT_SUPPORTED;
     return StageLocked(f, image, bytes, token);
 }
 
@@ -264,7 +279,7 @@ static NTSTATUS Release(PVOID ctx, PJ_TOKEN token)
 
 static NTSTATUS SetCallback(PFDO_CONTEXT f, PADSP_INTERRUPT_CALLBACK cb, PVOID arg)
 {
-    if (!f->Parent.Online || Closing(f) || Lost(f) || f->Parent.BootPublished || f->Parent.BootFault)
+    if (f->Parent.BootOnly || !f->Parent.Online || Closing(f) || Lost(f) || f->Parent.BootPublished || f->Parent.BootFault)
         return STATUS_DEVICE_NOT_READY;
     WdfInterruptAcquireLock(f->Interrupt);
     NTSTATUS status = STATUS_SUCCESS;
@@ -314,7 +329,7 @@ NTSTATUS PjReleaseHardware(PFDO_CONTEXT f)
     PjRevoke(f, FALSE);
     Guard guard(f);
     PJ_PARENT &p = f->Parent;
-    if (p.Exposed || p.BootPublished) return STATUS_DEVICE_NOT_READY;
+    if (p.Exposed || p.PositionPublished || p.BootPublished) return STATUS_DEVICE_NOT_READY;
     if (!p.Adapter) return STATUS_SUCCESS;
     for (ULONG i = f->numStreams; i; --i) {
         HDAC_STREAM &s = f->streams[i-1];
@@ -370,7 +385,7 @@ NTSTATUS PjCodecBuffer(PHDAC_STREAM s, ULONG count, SIZE_T bytes)
         bytes % (count * 128u)) return STATUS_INVALID_BUFFER_SIZE;
     PFDO_CONTEXT f = s->FdoContext;
     Guard guard(f);
-    if (!f->Parent.Online || Lost(f) || s->Reserved || !s->PdoContext ||
+    if (f->Parent.BootOnly || !f->Parent.Online || Lost(f) || s->Reserved || !s->PdoContext ||
         s->running || s->mdlBuf || !s->bdl) return STATUS_INVALID_DEVICE_STATE;
     NTSTATUS status = Map(f, &s->Audio, (ULONG)bytes, s->idx < f->captureStreams);
     if (status != STATUS_SUCCESS) return status;
@@ -393,7 +408,7 @@ NTSTATUS PjFreeCodecBuffer(PHDAC_STREAM s, PMDL mdl, SIZE_T bytes)
 {
     PFDO_CONTEXT f = s->FdoContext;
     Guard guard(f);
-    if (s->running || !mdl || s->mdlBuf != mdl || s->bufSz != bytes ||
+    if (f->Parent.BootOnly || s->running || !mdl || s->mdlBuf != mdl || s->bufSz != bytes ||
         f->Parent.Exposed) return STATUS_DEVICE_NOT_READY;
     Unmap(f->Parent, &s->Audio);
     s->mdlBuf = NULL;

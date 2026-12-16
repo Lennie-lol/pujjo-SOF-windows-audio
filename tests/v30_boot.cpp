@@ -131,7 +131,7 @@ void io(void *ptr,unsigned width,ULONG value,bool write) {
                 }
             }
         } else if(i==0xd0 && value==0x81004000) {
-            assert(get(dsp+4)==0x1010101 && (get(hda+0x80)&2) && !(get(hda+0x160)&2));
+            assert(get(dsp+4)==(mode==normal ? 0x01010f0fu : 0x01010101u) && (get(hda+0x80)&2) && !(get(hda+0x160)&2));
             set(reg,value);
         } else if(i==0xd4) {
             assert(old==busy && value==busy);
@@ -158,9 +158,15 @@ void io(void *ptr,unsigned width,ULONG value,bool write) {
         }
         return;
     }
+    assert(i < 0x40 || i >= 0x60); // no CORB/RIRB writes
+    if(i==0x70 || i==0x74) {
+        assert(f.Parent.PositionPublished && !get(hda+0x178) && !get(hda+0x98));
+        assert(!(get(hda+0x80)&3) && !(get(hda+0x160)&3));
+        if(i==0x70) assert(!(value&1));
+    }
     if(i==8 && (value&2)) {
         assert(get(hda+0x70)==f.Parent.Position.LogicalAddress.LowPart);
-        assert(get(hda+0x74)==3 && get(dsp+4)==0x101);
+        assert(get(hda+0x74)==3 && get(dsp+4)==(mode==normal ? 0xf0fu : 0x101u));
         assert(!get(hda+0x178) && !get(hda+0x98));
         for(auto &s:streams) assert(s.Reserved);
         if(mode!=timeoutFlush) set(hda+0x10,2);
@@ -216,16 +222,20 @@ void execute(Mode test) {
     }
     maps=0;
     auto &p=f.Parent;
-    assert(!PjPrepare(&f));
-    f.ControllerEnabled=true; p.Exposed=true;
+    assert(!PjPrepareBoot(&f) && !live && !maps && !p.Exposed);
     assert(!PjOnline(&f));
-    set(hda,0x3701);set(hda+8,1);set(hda+0x70,p.Position.LogicalAddress.LowPart); set(hda+0x74,3);
+    set(hda,0x3701);set(hda+8,1);
+    // The existing successful case now starts from the measured Pujjo state.
+    if(mode==normal) {
+        set(hda+0x504,0x40000000); set(dsp+4,0x00000f0f);
+        set(hda+0x80,0x40000); set(hda+0x160,0x40000);
+    }
     set(f.ppcap,3u<<16); set(f.spbcap,4u<<16);
     hda[0x1048]=0x82;
     if(mode==extraStream) set(hda,0x3709);
     if(mode==syncSet) set(hda+0x38,128);
     if(mode==badCapability) f.spbcap=hda+0x3ffc;
-    if(mode==badPosition) set(hda+0x70,0);
+    if(mode==badPosition) set(hda+0x70,0x12340001);
     if(mode==staleStatus) set(hda+0x10,2);
     if(mode==staleBase) set(hda+0x178,0xbad000);
     if(mode==irqOwner) set(dsp+0xe8,3);
@@ -233,7 +243,7 @@ void execute(Mode test) {
     PJ_BOOT_RESULT r{};
     accessHook=io;
     assert(PjBootInterface(&f).LoadFirmware(&f,&r)==STATUS_NOT_SUPPORTED);
-    assert(!accessCount && !idle && live==13);
+    assert(!accessCount && !idle && !live && !maps);
     r={};
     std::thread revoke;
     if(mode==closing) {
@@ -258,17 +268,23 @@ void execute(Mode test) {
         assert(!r.ExchangeStatus && r.ReadyAcknowledged && r.VersionAcknowledged);
         assert(r.Version[0]==2 && r.Version[1]==12 && !r.Version[2] && r.Version[3]==1);
         assert(queries==1 && reads==4 && ackCount==2 && doneCount==2 && flushed==1);
-        assert(r.DetachedMask==0x81 && r.PublishedMask==0x81 && !get(hda+0x504));
+        assert(r.DetachedMask==0x81 && r.PublishedMask==0x81 && get(hda+0x504)==(mode==normal?0x40000000u:0u));
         assert(hda[0x1048]==0x82 && !get(hda+0x640) && !get(hda+0x604));
-        if(mode==timeoutFlush) assert(r.ShutdownStatus==STATUS_IO_TIMEOUT && !r.PipelineFlushed);
-        else assert(status==STATUS_NOT_SUPPORTED && !r.ShutdownStatus && r.PipelineFlushed);
+        assert(p.PositionPublished && live==5 && maps==5);
+        assert(!direction[1] && !direction[2] && direction[3] && !direction[4] && direction[5]);
+        if(mode==timeoutFlush)
+            assert(r.ShutdownStatus==STATUS_IO_TIMEOUT && !r.PipelineFlushed && !p.PositionDetached);
+        else {
+            assert(status==STATUS_NOT_SUPPORTED && !r.ShutdownStatus && r.PipelineFlushed);
+            assert(p.PositionDetached && !get(hda+0x70) && !get(hda+0x74));
+        }
     } else assert(r.ExchangeStatus!=STATUS_SUCCESS || r.ShutdownStatus!=STATUS_SUCCESS);
     if(mode==wrongBuild) assert(status==STATUS_REVISION_MISMATCH && r.Version[3]==2);
     if(mode==badReady || mode==staleReady || mode==duplicateReady || mode==noReady)
         assert(!queries);
     if(mode==oversized || mode==badStatus || mode==wrongType) assert(!reads);
-    if(mode==lostLow) assert(r.PublishedMask==128 && live==15 && !p.Sink.Pages);
-    if(mode==lostCapture) assert(r.PublishedMask==129 && live==17);
+    if(mode==lostLow) assert(r.PublishedMask==128 && live==2 && !p.Sink.Pages && !p.Position.Pages);
+    if(mode==lostCapture) assert(r.PublishedMask==129 && live==4 && !p.Position.Pages);
     if(mode==lostAck || mode==readFailure) assert(!r.ReadyAcknowledged && !queries);
     if(mode==lostMailbox) assert(!r.VersionAcknowledged && reads==1);
     if(mode==closing) assert(r.ExchangeStatus!=STATUS_SUCCESS && !queries && r.PipelineFlushed);
@@ -277,7 +293,7 @@ void execute(Mode test) {
     if(mode==changedGcap) assert(!flushed && r.ShutdownStatus && r.VersionAcknowledged);
     if(mode==extraStream || mode==syncSet || mode==busySibling || mode==badCapability || mode==staleStatus ||
        mode==staleBase || mode==badPosition || mode==irqOwner)
-        assert(live==13 && !p.BootPublished && !streams[0].Reserved && !streams[7].Reserved);
+        assert(!live && !p.BootPublished && !streams[0].Reserved && !streams[7].Reserved);
     if(p.BootPublished) {
         assert(r.RetirementStatus==STATUS_NOT_SUPPORTED && streams[0].Reserved && streams[7].Reserved);
         assert(PjOnline(&f)!=0);
@@ -286,13 +302,15 @@ void execute(Mode test) {
     }
     int prior=live, putsBefore=putCount;
     PjRevoke(&f,true);
-    assert(PjReleaseHardware(&f)==STATUS_DEVICE_NOT_READY && live==prior && putCount==putsBefore);
+    if(p.BootPublished || p.PositionPublished)
+        assert(PjReleaseHardware(&f)==STATUS_DEVICE_NOT_READY && live==prior && putCount==putsBefore);
+    else assert(!PjReleaseHardware(&f) && !live && putCount==putsBefore+1);
     accessHook=nullptr;
     // Dispose ONLY simulated memory, after checking production made no releases.
-    for(auto *m : {&p.Firmware,&p.FirmwareBdl,&p.Sink,&p.SinkBdl}) {
+    for(auto *m : {&p.Firmware,&p.FirmwareBdl,&p.Sink,&p.SinkBdl,&p.Position}) {
         if(m->Pages) {free(m->Pages); *m={}; --live;}
     }
-    p.Lost=0; p.BootPublished=0; p.Exposed=p.BootFault=false;
+    p.Lost=0; p.PositionPublished=p.PositionDetached=false; p.BootPublished=0; p.Exposed=p.BootFault=false;
     assert(!PjReleaseHardware(&f) && !live);
 }
 }
