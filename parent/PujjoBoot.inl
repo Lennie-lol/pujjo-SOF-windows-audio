@@ -493,7 +493,7 @@ static NTSTATUS BootLocked(PFDO_CONTEXT f, const UCHAR *image, ULONG bytes, PJ_B
     result->PublishedMask = p.BootPublished;
     if (result->ShutdownStatus != STATUS_SUCCESS) p.BootFault = TRUE;
     if (p.BootPublished || p.PositionPublished) result->RetirementStatus = STATUS_NOT_SUPPORTED;
-    if (!p.BootPublished && !p.BootFault) {
+    if (!p.BootPublished && !p.PositionPublished && !p.BootFault) {
         for (ULONG i = 0; i < f->numStreams; ++i)
             if (i != p.Capture && i != p.Playback) f->streams[i].Reserved = FALSE;
     }

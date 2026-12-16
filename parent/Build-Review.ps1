@@ -15,13 +15,30 @@ $zip = Join-Path $out 'upstream.zip'
 git -C $source archive --format=zip "--output=$zip" $revision sklhdaudbus LICENSE.txt
 if ($LASTEXITCODE) { throw 'Missing pinned CoolStar source' }
 Expand-Archive -LiteralPath $zip -DestinationPath $out
-git -C $out apply --no-index --whitespace=error "$PSScriptRoot\coolstar.patch"
+git -C $out apply --no-index --whitespace=error (Join-Path $PSScriptRoot 'coolstar.patch')
 if ($LASTEXITCODE) { throw 'Parent overlay failed to apply' }
 $dir = Join-Path $out 'sklhdaudbus'
 $project = Join-Path $dir 'sklhdaudbus.vcxproj'
 if (!(Select-String -LiteralPath $project -SimpleMatch 'PUJJO_PARENT_STAGING_ONLY') -or
     (Select-String -LiteralPath $project -SimpleMatch '<Inf Include=')) {
     throw 'Expected the isolated review project'
+}
+# Check the actual overlay, including relative source paths. Link-map
+# checks in CI independently verify what survived optimization.
+[xml]$xml = Get-Content -LiteralPath $project -Raw
+$units = @($xml.SelectNodes("//*[local-name()='ClCompile'][@Include]") | ForEach-Object { $_.GetAttribute('Include') })
+$expected = @(
+    'sklhdaudbus.cpp', 'buspdo.cpp',
+    '$(PujjoRoot)\parent\PujjoBootFdo.cpp', '$(PujjoRoot)\parent\PujjoParent.cpp',
+    '$(PujjoRoot)\parent\PujjoAdmission.cpp', '$(PujjoRoot)\src\driver\PujjoDmaPlan.c',
+    '$(PujjoRoot)\src\driver\PujjoIpc4Protocol.c', '$(PujjoRoot)\src\driver\Loader.c',
+    '$(PujjoRoot)\src\driver\PujjoBoardId.c', '$(PujjoRoot)\src\driver\PujjoBoardGuard.c'
+)
+if (Compare-Object $expected $units) { throw 'Unexpected parent compilation units' }
+$pdo = Join-Path $dir 'buspdo.cpp'
+if ((Select-String -LiteralPath $pdo -SimpleMatch 'CSAUDIO\\') -or
+    !(Select-String -LiteralPath $pdo -SimpleMatch 'PJBOOT\\ADSP_8086_54C8_V3')) {
+    throw 'Expected an isolated ADSP PDO'
 }
 $unsafe = Get-ChildItem -LiteralPath $dir -Filter *.cpp |
     Select-String -Pattern 'MmGetPhysicalAddress|MmGetMdlPfnArray|MmAllocateContiguousMemory'

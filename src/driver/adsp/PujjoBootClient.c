@@ -10,7 +10,7 @@
 typedef struct _PJ_BOOT_CHILD {
     PJ_BOOT_INTERFACE Bus;
     PJ_BOOT_RESULT Result;
-    volatile LONG Attempted;
+    volatile LONG Attempted; /* 0 unused, 1 entered, 2 surprise removal */
     BOOLEAN Referenced;
 } PJ_BOOT_CHILD;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(PJ_BOOT_CHILD, PjChild)
@@ -30,9 +30,10 @@ static NTSTATUS PjPrepareChild(WDFDEVICE device, WDFCMRESLIST raw, WDFCMRESLIST 
     UNREFERENCED_PARAMETER(raw);
     UNREFERENCED_PARAMETER(translated);
     if (child->Referenced || child->Attempted || !PujjoBoardIdentityMatches())
-        return STATUS_NOT_SUPPORTED;
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
     status = WdfFdoQueryForInterface(device, &GUID_PUJJO_PRIVATE_BOOT,
         &bus->Header, (USHORT)sizeof(*bus), 3, NULL);
+    if (status == STATUS_NOT_SUPPORTED) return STATUS_DEVICE_CONFIGURATION_ERROR;
     if (status != STATUS_SUCCESS) return status;
     // KMDF calls ReleaseHardware even after a failed PrepareHardware.
     child->Referenced = bus->Header.Size >= sizeof(INTERFACE) &&
@@ -59,6 +60,10 @@ static NTSTATUS PjEnterChild(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
         (unsigned)r->Version[0], (unsigned)r->Version[1],
         (unsigned)r->Version[2], (unsigned)r->Version[3], r->ShutdownStatus,
         r->PipelineFlushed, r->RetirementStatus);
+    /* Child removal can race this synchronous call. The PCI parent
+     * independently cancels on its own loss and owns all cleanup. */
+    if (InterlockedCompareExchange(&child->Attempted, 0, 0) == 2)
+        return STATUS_NO_SUCH_DEVICE;
     if (status != STATUS_SUCCESS) return status;
     return r->ReadyAcknowledged && r->VersionAcknowledged && r->PipelineFlushed &&
         r->ExchangeStatus == STATUS_SUCCESS && r->ShutdownStatus == STATUS_SUCCESS &&
@@ -67,7 +72,7 @@ static NTSTATUS PjEnterChild(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
 
 static VOID PjLostChild(WDFDEVICE device)
 {
-    InterlockedExchange(&PjChild(device)->Attempted, 1);
+    InterlockedExchange(&PjChild(device)->Attempted, 2);
 }
 
 static NTSTATUS PjReleaseChild(WDFDEVICE device, WDFCMRESLIST translated)

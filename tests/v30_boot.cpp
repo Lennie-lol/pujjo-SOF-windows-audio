@@ -29,7 +29,7 @@ static NTSTATUS WdfFdoQueryForInterface(WDFDEVICE, int *id, INTERFACE *header,
 #include "callbacks.inl"
 static void checkChild() {
     PJ_BOOT_CHILD child{};
-    assert(PjPrepareChild(&child,nullptr,nullptr)==STATUS_NOT_SUPPORTED && !queried);
+    assert(PjPrepareChild(&child,nullptr,nullptr)==STATUS_DEVICE_CONFIGURATION_ERROR && !queried);
     board=true;wrongVersion=true;
     assert(PjPrepareChild(&child,nullptr,nullptr)==STATUS_DEVICE_CONFIGURATION_ERROR && refs==1);
     assert(!PjReleaseChild(&child,nullptr) && !refs);
@@ -207,11 +207,7 @@ void io(void *ptr,unsigned width,ULONG value,bool write) {
     }
     memcpy(reg,&value,width);
 }
-void execute(Mode test) {
-    mode=test;
-    accessCount=ackCount=doneCount=reads=queries=flushed=0;
-    waiting=failed=false; ticks=0;
-    memset(hda,0,sizeof(hda));memset(dsp,0,sizeof(dsp));
+void preparePrivate() {
     f.venId=0x8086; f.devId=0x54c8; f.m_BAR0.Len=sizeof(hda); f.m_BAR4.Len=sizeof(dsp);
     f.m_BAR0.Base.baseptr=hda; f.m_BAR4.Base.baseptr=dsp;
     f.ppcap=hda+0x500; f.spbcap=hda+0x600; f.is64BitOK=true; f.WdfDevice=&f;
@@ -224,6 +220,44 @@ void execute(Mode test) {
     auto &p=f.Parent;
     assert(!PjPrepareBoot(&f) && !live && !maps && !p.Exposed);
     assert(!PjOnline(&f));
+}
+// No BAR access or firmware exchange. Inject loss during each allocation,
+// then revoke the complete private set on orderly stop and surprise loss.
+void checkOwnership() {
+    accessHook=[](void *,unsigned,ULONG,bool){assert(false && "unexpected MMIO");};
+    for(int cause=0;cause<2;++cause) {
+        for(int index=1;index<=6;++index) {
+            preparePrivate();
+            int previous=putCount;
+            PJ_TOKEN t{};
+            assert(PjInterface(&f).Stage(&f,image,sizeof(image),&t)==STATUS_NOT_SUPPORTED);
+            assert(!maps && !live && !idle);
+            if(index<=5) (cause ? lossAt : failAt)=index;
+            {
+                Guard lock(&f);
+                NTSTATUS s=StageLocked(&f,image,sizeof(image),&t);
+                if(index<=5) {
+                    assert(s!=STATUS_SUCCESS && maps==index && !idle && !live);
+                    assert(!!f.Parent.Lost==!!cause);
+                } else assert(!s && idle==1 && live==5 && maps==5);
+            }
+            PjRevoke(&f,cause!=0);
+            assert(!idle && !live && !streams[0].Reserved && !streams[7].Reserved);
+            assert(!PjReleaseHardware(&f) && !PjReleaseHardware(&f) && putCount==previous+1);
+            failAt=lossAt=0;
+            f.Parent.Lost=0; // new fixture
+        }
+    }
+    accessHook=nullptr;
+    puts("PASS: 5 mapping failures, 5 losses, orderly and surprise private teardown without MMIO");
+}
+void execute(Mode test) {
+    mode=test;
+    accessCount=ackCount=doneCount=reads=queries=flushed=0;
+    waiting=failed=false; ticks=0;
+    memset(hda,0,sizeof(hda));memset(dsp,0,sizeof(dsp));
+    preparePrivate();
+    auto &p=f.Parent;
     set(hda,0x3701);set(hda+8,1);
     // The existing successful case now starts from the measured Pujjo state.
     if(mode==normal) {
@@ -320,6 +354,7 @@ int main(int argc,char **argv) {
         assert(fread(image,1,sizeof(image),file)==sizeof(image)); fclose(file);
     } else memset(image+offset,0x56,bytes);
     checkChild();
+    checkOwnership();
     for(int i=normal;i<last;i++) execute((Mode)i);
     printf("PASS: %d parent cases, %s payload, simulated ROM, FW_READY, FW_CONFIG 2.12.0.1, shutdown and retention\n",
            (int)last,argc==2?"pinned RI":"synthetic");

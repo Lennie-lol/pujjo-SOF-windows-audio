@@ -45,11 +45,17 @@ NTSTATUS NTAPI Fdo_Create(PWDFDEVICE_INIT init)
 
 // Match PCI bus addresses against raw resources and map only their
 // corresponding translated resources. Never assume memory descriptor order.
-static NTSTATUS MapBar(WDFCMRESLIST raw, WDFCMRESLIST translated,
-                       const ULONG *bars, ULONG index, ULONG bytes, PCI_BAR &bar)
+struct BootRange {
+    PHYSICAL_ADDRESS bus;
+    PHYSICAL_ADDRESS system;
+    ULONG bytes;
+};
+
+static NTSTATUS FindBar(WDFCMRESLIST raw, WDFCMRESLIST translated,
+                       const ULONG *bars, ULONG index, ULONG bytes, BootRange &bar)
 {
     ULONG low, high;
-    if (bar.Base.Base || !PujjoReadMemoryBar(bars, index, &low, &high))
+    if (!PujjoReadMemoryBar(bars, index, &low, &high) || (low & (bytes - 1)))
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     PCM_PARTIAL_RESOURCE_DESCRIPTOR match = NULL;
     for (ULONG i = 0; i < WdfCmResourceListGetCount(raw); ++i) {
@@ -61,12 +67,40 @@ static NTSTATUS MapBar(WDFCMRESLIST raw, WDFCMRESLIST translated,
             r->u.Memory.Length != bytes || t->u.Memory.Length != bytes ||
             !t->u.Memory.Start.QuadPart || (t->u.Memory.Start.LowPart & (bytes - 1)))
             return STATUS_DEVICE_CONFIGURATION_ERROR;
+        bar.bus = r->u.Memory.Start;
         match = t;
     }
     if (!match) return STATUS_DEVICE_CONFIGURATION_ERROR;
-    bar.Len = bytes;
-    bar.Base.Base = MmMapIoSpaceEx(match->u.Memory.Start, bytes, PAGE_READWRITE | PAGE_NOCACHE);
+    bar.system = match->u.Memory.Start;
+    bar.bytes = bytes;
+    return STATUS_SUCCESS;
+}
+
+static bool Separate(UINT64 x, ULONG nx, UINT64 y, ULONG ny)
+{
+    return x < y ? y - x >= nx : x - y >= ny;
+}
+
+static NTSTATUS MapBar(const BootRange &range, PCI_BAR &bar)
+{
+    bar.Len = range.bytes;
+    bar.Base.Base = MmMapIoSpaceEx(range.system, range.bytes, PAGE_READWRITE | PAGE_NOCACHE);
     return bar.Base.Base ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
+}
+
+static NTSTATUS ReadIdentity(WDFDEVICE device, PCI_COMMON_CONFIG &pci)
+{
+    BUS_INTERFACE_STANDARD bus = {};
+    NTSTATUS s = WdfFdoQueryForInterface(device, &GUID_BUS_INTERFACE_STANDARD,
+        (PINTERFACE)&bus, (USHORT)sizeof(bus), 1, NULL);
+    if (s == STATUS_NOT_SUPPORTED) return STATUS_DEVICE_CONFIGURATION_ERROR;
+    if (s != STATUS_SUCCESS) return s;
+    ULONG got = bus.GetBusData ? bus.GetBusData(bus.Context, PCI_WHICHSPACE_CONFIG,
+        &pci, 0, PCI_COMMON_HDR_LENGTH) : 0;
+    if (bus.InterfaceDereference) bus.InterfaceDereference(bus.Context);
+    if (got != PCI_COMMON_HDR_LENGTH || pci.VendorID != 0x8086 || pci.DeviceID != 0x54c8 ||
+        (pci.HeaderType & 0x7f) != 0) return STATUS_DEVICE_CONFIGURATION_ERROR;
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS BootPrepare(WDFDEVICE device, WDFCMRESLIST raw, WDFCMRESLIST translated)
@@ -74,22 +108,27 @@ static NTSTATUS BootPrepare(WDFDEVICE device, WDFCMRESLIST raw, WDFCMRESLIST tra
     auto f = Fdo_GetContext(device);
     if (!raw || !translated || WdfCmResourceListGetCount(raw) != WdfCmResourceListGetCount(translated) ||
         f->Parent.Lost || f->Parent.BootPublished || f->Parent.PositionPublished ||
-        f->Parent.BootFault || !PujjoBoardIdentityMatches()) return STATUS_NOT_SUPPORTED;
-    BUS_INTERFACE_STANDARD bus = {};
-    NTSTATUS s = WdfFdoQueryForInterface(device, &GUID_BUS_INTERFACE_STANDARD,
-        (PINTERFACE)&bus, (USHORT)sizeof(bus), 1, NULL);
-    if (s != STATUS_SUCCESS) return s;
+        f->m_BAR0.Base.Base || f->m_BAR4.Base.Base ||
+        f->Parent.BootFault || !PujjoBoardIdentityMatches()) return STATUS_DEVICE_CONFIGURATION_ERROR;
+    // PrepareHardware may not return STATUS_NOT_SUPPORTED. Deny before
+    // acquiring even the BAR mappings while platform retirement is missing.
+    if (PjControllerAdmission(f) != STATUS_SUCCESS) return STATUS_DEVICE_NOT_READY;
     PCI_COMMON_CONFIG pci = {};
-    ULONG got = bus.GetBusData ? bus.GetBusData(bus.Context, PCI_WHICHSPACE_CONFIG,
-        &pci, 0, PCI_COMMON_HDR_LENGTH) : 0;
-    if (bus.InterfaceDereference) bus.InterfaceDereference(bus.Context);
-    if (got != PCI_COMMON_HDR_LENGTH || pci.VendorID != 0x8086 || pci.DeviceID != 0x54c8 ||
-        (pci.HeaderType & 0x7f) != 0) return STATUS_DEVICE_CONFIGURATION_ERROR;
+    NTSTATUS s = ReadIdentity(device, pci);
+    if (s != STATUS_SUCCESS) return s;
     f->venId = pci.VendorID;
     f->devId = pci.DeviceID;
-    s = MapBar(raw, translated, pci.u.type0.BaseAddresses, 0, 0x4000, f->m_BAR0);
+    BootRange hda = {}, dsp = {};
+    if (FindBar(raw, translated, pci.u.type0.BaseAddresses, 0, 0x4000, hda) != STATUS_SUCCESS ||
+        FindBar(raw, translated, pci.u.type0.BaseAddresses, 4, 0x100000, dsp) != STATUS_SUCCESS ||
+        !Separate(hda.bus.QuadPart, hda.bytes, dsp.bus.QuadPart, dsp.bytes) ||
+        !Separate(hda.system.QuadPart, hda.bytes, dsp.system.QuadPart, dsp.bytes))
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    f->Parent.HdaBar = hda.bus.QuadPart;
+    f->Parent.DspBar = dsp.bus.QuadPart;
+    s = MapBar(hda, f->m_BAR0);
     if (s != STATUS_SUCCESS) return s;
-    return MapBar(raw, translated, pci.u.type0.BaseAddresses, 4, 0x100000, f->m_BAR4);
+    return MapBar(dsp, f->m_BAR4);
 }
 
 static NTSTATUS BootD0(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
@@ -100,6 +139,17 @@ static NTSTATUS BootD0(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
     if (s != STATUS_SUCCESS) return s;
     if (previous != WdfPowerDeviceD3Final || f->streams || f->Parent.Lost ||
         !f->m_BAR0.Base.Base || !f->m_BAR4.Base.Base) return STATUS_DEVICE_NOT_READY;
+    // PCI.sys owns the command register. Refuse an unavailable requester
+    // or a changed resource assignment. Never turn bus mastering on here.
+    PCI_COMMON_CONFIG pci = {};
+    const USHORT required = PCI_ENABLE_MEMORY_SPACE | PCI_ENABLE_BUS_MASTER;
+    ULONG low, high;
+    if (ReadIdentity(device, pci) != STATUS_SUCCESS || (pci.Command & required) != required ||
+        !PujjoReadMemoryBar(pci.u.type0.BaseAddresses, 0, &low, &high) ||
+        (((UINT64)high << 32) | low) != f->Parent.HdaBar ||
+        !PujjoReadMemoryBar(pci.u.type0.BaseAddresses, 4, &low, &high) ||
+        (((UINT64)high << 32) | low) != f->Parent.DspBar || f->Parent.Lost)
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
     PUCHAR hda = f->m_BAR0.Base.baseptr;
     USHORT caps = READ_REGISTER_USHORT((USHORT *)hda);
     if (caps == 0xffff || (caps & 0xf8) || ((caps >> 8) & 15) != 7 ||
@@ -110,26 +160,36 @@ static NTSTATUS BootD0(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
     f->is64BitOK = (caps & 1) != 0;
 
     // Reject malformed lists and ambiguous PP/SPIB ownership.
+    if (f->Parent.Lost) return STATUS_NO_SUCH_DEVICE;
     ULONG offset = READ_REGISTER_USHORT((USHORT *)(hda + 0x14));
-    ULONG seen[32] = {};
+    ULONG seen[32] = {}, spans[32] = {};
     ULONG count = 0;
     while (offset) {
         if (count == RTL_NUMBER_OF(seen) || offset < 0x80 + 0x20 * f->numStreams ||
             offset > f->m_BAR0.Len - sizeof(ULONG) || (offset & 3))
             return STATUS_DEVICE_CONFIGURATION_ERROR;
+        // Never follow a link into a known register range.
+        if (!Separate(offset, 4, 0x1048, 4)) return STATUS_DEVICE_CONFIGURATION_ERROR;
         for (ULONG j = 0; j < count; ++j)
-            if (seen[j] == offset) return STATUS_DEVICE_CONFIGURATION_ERROR;
-        seen[count++] = offset;
+            if (!Separate(offset, 4, seen[j], spans[j])) return STATUS_DEVICE_CONFIGURATION_ERROR;
         if (f->Parent.Lost) return STATUS_NO_SUCH_DEVICE;
         ULONG hdr = READ_REGISTER_ULONG((ULONG *)(hda + offset));
         if (hdr == MAXULONG) return STATUS_NO_SUCH_DEVICE;
-        switch ((hdr >> 16) & 0xfff) {
+        ULONG id = (hdr >> 16) & 0xfff;
+        ULONG span = id == 3 ? 8u : id == 4 ? 0x44u : 4u;
+        if (offset > f->m_BAR0.Len - span || !Separate(offset, span, 0x1048, 4))
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        for (ULONG j = 0; j < count; ++j)
+            if (!Separate(offset, span, seen[j], spans[j])) return STATUS_DEVICE_CONFIGURATION_ERROR;
+        seen[count] = offset;
+        spans[count++] = span;
+        switch (id) {
         case 3:
-            if (f->ppcap || offset > f->m_BAR0.Len - 8) return STATUS_DEVICE_CONFIGURATION_ERROR;
+            if (f->ppcap) return STATUS_DEVICE_CONFIGURATION_ERROR;
             f->ppcap = hda + offset;
             break;
         case 4:
-            if (f->spbcap || offset > f->m_BAR0.Len - 0x44) return STATUS_DEVICE_CONFIGURATION_ERROR;
+            if (f->spbcap) return STATUS_DEVICE_CONFIGURATION_ERROR;
             f->spbcap = hda + offset;
             break;
         }
@@ -190,6 +250,7 @@ static NTSTATUS BootRelease(WDFDEVICE device, WDFCMRESLIST translated)
     f->m_BAR0 = {};
     f->m_BAR4 = {};
     f->ppcap = f->spbcap = NULL;
+    f->Parent.HdaBar = f->Parent.DspBar = 0;
     if (s == STATUS_SUCCESS && f->streams) {
         ExFreePoolWithTag(f->streams, SKLHDAUDBUS_POOL_TAG);
         f->streams = NULL;

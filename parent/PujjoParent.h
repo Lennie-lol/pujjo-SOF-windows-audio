@@ -7,6 +7,7 @@
 struct PJ_PARENT {
     KMUTEX Lifecycle;
     PDMA_ADAPTER Adapter;
+    UINT64 HdaBar, DspBar; // assigned PCI memory resources, never DMA addresses
     volatile LONG Lost, Closing;
     ULONG BootPublished, FirmwareBytes;
     USHORT ExpectedVersion[4];

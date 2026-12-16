@@ -192,7 +192,7 @@ static void DropLease(PFDO_CONTEXT f)
         Unmap(p, &p.Firmware);
         p.FirmwareBytes = 0;
     }
-    if (!p.BootPublished && !p.BootFault) {
+    if (!p.BootPublished && !p.PositionPublished && !p.BootFault) {
         if (!f->Parent.BootOnly) WdfInterruptAcquireLock(f->Interrupt);
         f->streams[p.Capture].Reserved = f->streams[p.Playback].Reserved = FALSE;
         if (!f->Parent.BootOnly) WdfInterruptReleaseLock(f->Interrupt);
