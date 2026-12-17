@@ -1,0 +1,52 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+#pragma once
+#include "PujjoRoute.h"
+#include "../PujjoAudioBus.h"
+#include "../peripheral/PujjoPeripheralInterface.h"
+
+/* Proposed private interface on an ADSP PDO, not an Intel or CoolStar ABI.
+ * The PCI owner is solely responsible for DMA containment, firmware, display
+ * coexistence, DSP reset, fault mute, clock qualification and interrupt ACKs.
+ * A query interface is NOT evidence that those obligations are satisfied.
+ * No adapter, BAR, MDL or device address crosses this boundary. */
+DEFINE_GUID(GUID_PUJJO_MANAGED_SOF,0xbce629d4,0xb5f5,0x4697,0xb0,0x9b,0x30,0x12,0xf5,0x95,0xcd,0x2e);
+
+typedef struct {
+    ULONG Role, GatewayBytes, GainCeilingQ31, ClockSettleMs;
+    UCHAR Gateway[1848];
+    PUJJO_PERIPHERAL_PROFILE Profile;
+    /* Borrowed throughout this session, provider retains the reference. */
+    PUJJO_PERIPHERAL_INTERFACE Peripheral;
+} PJ_ROUTE_INFO;
+
+/* Callback IRQL <= DISPATCH_LEVEL. Only ordinary nonpaged CPU scratch,
+ * one whole period. Fill can lead completion by at most two periods.
+ * On failure the owner must silence output and stop scheduling callbacks. */
+typedef NTSTATUS (*PJ_FILL)(PVOID,ULONGLONG,PUCHAR,ULONG);
+typedef NTSTATUS (*PJ_COMPLETE)(PVOID,ULONGLONG,PUCHAR,ULONG,ULONGLONG);
+
+typedef struct {
+    INTERFACE Header;
+    USHORT Vendor, Device;
+    /* Synchronous PASSIVE_LEVEL. Begin borrows a validated RI only until
+     * return. Return an acknowledged cold notification, without BUSY.
+     * Failed Begin unwinds internally, or returns a token for End. */
+    NTSTATUS (*Begin)(PVOID, const UCHAR *, ULONG, PVOID *, PULONG, PULONG);
+    /* Serialize with all other DSP clients. Success includes request DONE
+     * and acknowledged reply. Copy the reply to CPU memory before ACK.
+     * Only the requested FW_CONFIG and this client's graph are permitted. */
+    NTSTATUS (*Exchange)(PVOID, const pj_ipc4_packet *, PULONG, PULONG, PUCHAR, ULONG, PULONG);
+    NTSTATUS (*Describe)(PVOID, ULONG, PJ_ROUTE_INFO *);
+    NTSTATUS (*Jack)(PVOID, ULONG, PBOOLEAN);
+    /* Reserve allocates nonconflicting IDs and the private stream. Start
+     * may call back inline. Stop synchronously drains ALL CPU callbacks,
+     * even after failed Start, device loss, or failed hardware shutdown.
+     * Release consumes the reservation, retaining unresolved DMA in the
+     * controller owner. End consumes the session, including on failure.
+     * These calls must remain safe after device loss without live MMIO. */
+    NTSTATUS (*Reserve)(PVOID, ULONG, ULONG, pj_ids *, PVOID *);
+    NTSTATUS (*Start)(PVOID, PVOID, PJ_FILL, PJ_COMPLETE);
+    NTSTATUS (*Stop)(PVOID);
+    NTSTATUS (*Release)(PVOID);
+    NTSTATUS (*End)(PVOID);
+} PJ_OWNER;

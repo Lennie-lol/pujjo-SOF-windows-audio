@@ -207,11 +207,12 @@ public:
         PUJJO_AUDIO_BUFFER fresh = {};
         NTSTATUS status = STATUS_DEVICE_BUSY;
         if (!m_buffer.Stream) {
-            if (m_format.Role == PujjoAudioDmic) {
+            if (m_format.Role == PujjoAudioDmic || m_bus.Header.Version == PUJJO_AUDIO_PACKET_VERSION) {
                 ULONG bytes = 0;
                 status = m_bus.PlanVoice(m_bus.Header.Context, Requested, &bytes);
                 /* Whole dedicated pages: never expose pool padding/scratch. */
-                if (NT_SUCCESS(status) && (!bytes || bytes > 9600u || (bytes & 3u)))
+                if (NT_SUCCESS(status) && (!bytes || bytes > (m_format.Role == PujjoAudioDmic ? 9600u : 38400u) ||
+                    (bytes % (m_format.Role == PujjoAudioDmic ? 4u : 16u))))
                     status = STATUS_INVALID_BUFFER_SIZE;
                 if (NT_SUCCESS(status)) {
                     PHYSICAL_ADDRESS high;
@@ -766,7 +767,7 @@ static NTSTATUS StartDevice(PDEVICE_OBJECT Device, PIRP Irp, PRESOURCELIST Resou
     }
     if (!NT_SUCCESS(status)) return status;
     if (bus.Header.Size != (version == PUJJO_AUDIO_PACKET_VERSION ? sizeof(bus) : PUJJO_AUDIO_V3_SIZE) ||
-        bus.Header.Version != version || (version == PUJJO_AUDIO_PACKET_VERSION && !bus.ReadPacket) ||
+        bus.Header.Version != version ||
         !bus.Header.Context || !bus.Header.InterfaceReference || !bus.Header.InterfaceDereference ||
         !bus.GetFormat || !bus.Allocate || !bus.Free || !bus.SetState || !bus.Position ||
         !bus.Notification) {
@@ -790,8 +791,11 @@ static NTSTATUS StartDevice(PDEVICE_OBJECT Device, PIRP Irp, PRESOURCELIST Resou
         status = STATUS_NOT_SUPPORTED;
 #endif
 #ifndef PUJJO_DMIC_DETECTION_TEST_ADAPTER
-    if (NT_SUCCESS(status) && format.Role == PujjoAudioDmic &&
-        (version != PUJJO_AUDIO_PACKET_VERSION || !bus.PlanVoice || !bus.AttachVoice))
+    if (NT_SUCCESS(status) && version == PUJJO_AUDIO_PACKET_VERSION &&
+        (!bus.PlanVoice || !bus.AttachVoice || (IsCaptureRole(format.Role) && !bus.ReadPacket) ||
+         (!IsCaptureRole(format.Role) && bus.ReadPacket)))
+        status = STATUS_NOT_SUPPORTED;
+    if (NT_SUCCESS(status) && format.Role == PujjoAudioDmic && version != PUJJO_AUDIO_PACKET_VERSION)
         status = STATUS_NOT_SUPPORTED;
 #endif
     if (NT_SUCCESS(status) && (unsigned)format.Role >= RTL_NUMBER_OF(waveNames))

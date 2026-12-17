@@ -50,6 +50,7 @@ struct PHYSICAL_ADDRESS { int64_t QuadPart; };
 #define NOTIFICATION_COUNT 2
 #define VOID void
 struct PUJJO_AUDIO_BUFFER { PVOID Stream; PMDL Mdl; ULONG Bytes; MEMORY_CACHING_TYPE CacheType; };
+#define PUJJO_AUDIO_PACKET_VERSION 5
 enum RoleType {PujjoAudioDmic};
 struct Format {RoleType Role=PujjoAudioDmic;};
 static int fail, pages, mapping, lease, held, calls;
@@ -78,7 +79,7 @@ struct Port {
  }
 };
 struct Bus {
- struct {PVOID Context;} Header={nullptr};
+ struct {PVOID Context; ULONG Version;} Header={nullptr,5};
  NTSTATUS PlanVoice(PVOID,ULONG req,PULONG bytes) {
    assert(held);++calls;
    if(fail==1)return -10;

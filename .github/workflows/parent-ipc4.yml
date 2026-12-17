@@ -1,7 +1,7 @@
 name: Pujjo IPC4 parent WDK
 on:
   push:
-    branches: [pujjo-v31-boot-admission]
+    branches: [pujjo-v32-functional-audio]
   workflow_dispatch:
 permissions:
   contents: read
@@ -73,7 +73,7 @@ jobs:
             Where-Object { $_.FullName -match 'WindowsKernelModeDriver10.0' }
           $toolsets.FullName | Out-File build-logs/wdk-toolsets.txt
           if (!$toolsets) { throw 'WindowsKernelModeDriver10.0 integration missing after setup' }
-      - name: Build unsigned x64 parent, IPC4 client and standalone loader in both configurations
+      - name: Build x64 parent, IPC4 clients, loader, WaveRT and peripherals
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -104,11 +104,23 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             msbuild pujjo_rom_boot.vcxproj /t:Rebuild /p:Platform=x64 "/p:Configuration=$config" /p:SignMode=Off /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:TargetPlatformVersion=10.0.26100.0 /v:minimal /fl "/flp:LogFile=build-logs/rom-$config.log;Verbosity=normal"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $audio = @('pujjo_managed','pujjo_audio','pujjo_rt5682_probe','pujjo_rt1019_probe')
+            foreach ($target in $audio) {
+              msbuild "$target.vcxproj" /t:Rebuild /p:Platform=x64 "/p:Configuration=$config" /p:SignMode=Off /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:TargetPlatformVersion=10.0.26100.0 /v:minimal /fl "/flp:LogFile=build-logs/$target-$config.log;Verbosity=normal"
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            }
+            $managed = "bin\x64\$config\pujjo_managed.map"
+            foreach ($symbol in 'PjControllerAdmission','pj_command','pj_route_build','pj_load_modules','pj_period','pj_ipc4_fw_boot_caps','PjValidateImage') {
+              $found = Select-String -Path $managed -SimpleMatch $symbol
+              if (!$found) { throw "Missing $symbol in managed audio client" }
+              $found.Line | Out-File "build-logs/managed-$config-symbols.txt" -Append
+            }
             $files = @(
               (Join-Path $out "sklhdaudbus\x64\$config\pujjo_parent_review.sys"),
               "bin\x64\$config\pujjo_ipc4_client.sys",
               "bin\x64\$config\pujjo_rom_boot.sys"
             )
+            foreach ($target in $audio) { $files += "bin\x64\$config\$target.sys" }
             Get-FileHash -LiteralPath $files -Algorithm SHA256 |
               Select-Object Path,Hash | Export-Csv "build-logs/hashes-$config.csv" -NoTypeInformation
           }

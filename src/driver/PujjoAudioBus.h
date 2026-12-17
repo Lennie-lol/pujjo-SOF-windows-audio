@@ -57,7 +57,8 @@ typedef struct _PUJJO_AUDIO_BUS {
     NTSTATUS (*Notification)(PVOID Stream, PKEVENT Event, BOOLEAN Add);
     NTSTATUS (*JackPresent)(PVOID Context, PBOOLEAN Present);
     NTSTATUS (*ReadPacket)(PVOID Context, PVOID Stream, PULONG Number, PULONGLONG Counter, PBOOLEAN More);
-    /* V5: PortCls owns the CPU-only voice ring. Plan returns its actual
+    /* V5: PortCls owns the CPU-only PCM ring for every V5 role.
+     * PlanVoice and AttachVoice retain their original names for ABI compatibility. Plan returns its actual
      * byte count; Attach borrows its mapping until the synchronous Free
      * callback returns. The hardware DMA ring is never exposed to PortCls. */
     NTSTATUS (*PlanVoice)(PVOID Context, ULONG RequestedBytes, PULONG ActualBytes);
