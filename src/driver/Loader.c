@@ -414,6 +414,7 @@ BOOLEAN SofConfirmDmaDetached(PSOF_DEVICE_CONTEXT Ctx, ULONG Slot)
 
 #endif /* !PUJJO_PARENT_STAGING_ONLY */
 
+#ifndef PJ_MANAGED_CLIENT
 #include "PujjoMdlDma.h"
 
 static VOID SofReleaseUnpublishedMdlDma(PDMA_ADAPTER Adapter, SOF_MDL_DMA_BUFFER *Buffer)
@@ -493,6 +494,8 @@ Failed:
     SofReleaseUnpublishedMdlDma(Adapter, Buffer);
     return status;
 }
+
+#endif /* !PJ_MANAGED_CLIENT */
 
 #ifndef PUJJO_PARENT_STAGING_ONLY
 #ifdef PUJJO_DMIC_ROM_BOOT_CANDIDATE
@@ -1252,6 +1255,7 @@ static NTSTATUS SofVerifyAdlNIpc4Candidate(PUCHAR Image, ULONG ImageBytes)
 #endif
 
 #ifdef PUJJO_PARENT_STAGING_ONLY
+#ifndef PJ_MANAGED_CLIENT
 /* Compile the V27 parser, pin and directional allocator into the PCI
  * parent. Only its private transport owns the controller and IPC registers. */
 NTSTATUS PjMapPrivate(PDMA_ADAPTER adapter, ULONG bytes, BOOLEAN dma64,
@@ -1269,6 +1273,7 @@ VOID PjUnmapPrivate(PDMA_ADAPTER adapter, SOF_MDL_DMA_BUFFER *buffer)
 
 #include "PujjoParentLoader.h"
 #include "PujjoParentLoader.inl"
+#endif /* !PJ_MANAGED_CLIENT */
 
 NTSTATUS PjValidateImage(PUCHAR image, ULONG bytes, ULONG *offset, ULONG *length, USHORT *version)
 {

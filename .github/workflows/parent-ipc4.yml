@@ -110,6 +110,9 @@ jobs:
               if ($LASTEXITCODE) { exit $LASTEXITCODE }
             }
             $managed = "bin\x64\$config\pujjo_managed.map"
+            if (Select-String -Path $managed -Pattern 'PjMapPrivate|PjUnmapPrivate|PjRunParentLoader|MmGetPhysicalAddress|MmMapIoSpace|IoGetDmaAdapter|MmAllocateContiguousMemory') {
+              throw "Unexpected controller or DMA implementation in managed client"
+            }
             foreach ($symbol in 'PjControllerAdmission','pj_command','pj_route_build','pj_load_modules','pj_period','pj_ipc4_fw_boot_caps','PjValidateImage') {
               $found = Select-String -Path $managed -SimpleMatch $symbol
               if (!$found) { throw "Missing $symbol in managed audio client" }
@@ -123,6 +126,22 @@ jobs:
             foreach ($target in $audio) { $files += "bin\x64\$config\$target.sys" }
             Get-FileHash -LiteralPath $files -Algorithm SHA256 |
               Select-Object Path,Hash | Export-Csv "build-logs/hashes-$config.csv" -NoTypeInformation
+            # Compile both peripheral control variants outside the probe output.
+            $saved = $env:CL
+            try {
+              foreach ($case in @(
+                @{ Project='pujjo_rt5682_probe'; Flag='/DPJ5682S_ENABLE_CONTROL'; Name='codec-control' },
+                @{ Project='pujjo_rt1019_probe'; Flag='/DPJ1019_ENABLE_CONTROL'; Name='amp-control' }
+              )) {
+                $env:CL = $case.Flag
+                $id = "$($case.Name)-$config"
+                $dir = Join-Path $env:RUNNER_TEMP $id
+                msbuild "$($case.Project).vcxproj" /t:Rebuild /p:Platform=x64 "/p:Configuration=$config" /p:SignMode=Off "/p:IntDir=$dir/obj/" "/p:OutDir=$dir/bin/" /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:TargetPlatformVersion=10.0.26100.0 /v:minimal /fl "/flp:LogFile=build-logs/$id.log;Verbosity=normal"
+                if ($LASTEXITCODE) { exit $LASTEXITCODE }
+                Get-FileHash -LiteralPath "$dir/bin/$($case.Project).sys" -Algorithm SHA256 |
+                  Select-Object Path,Hash | Export-Csv "build-logs/$id.csv" -NoTypeInformation
+              }
+            } finally { $env:CL = $saved }
           }
       - name: Preserve build logs only
         if: always()

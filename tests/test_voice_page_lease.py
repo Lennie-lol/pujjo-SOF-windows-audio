@@ -51,11 +51,11 @@ struct PHYSICAL_ADDRESS { int64_t QuadPart; };
 #define VOID void
 struct PUJJO_AUDIO_BUFFER { PVOID Stream; PMDL Mdl; ULONG Bytes; MEMORY_CACHING_TYPE CacheType; };
 #define PUJJO_AUDIO_PACKET_VERSION 5
-enum RoleType {PujjoAudioDmic};
+enum RoleType {PujjoAudioDmic,PujjoAudioHeadphone,PujjoAudioHeadsetMic,PujjoAudioSpeaker};
 struct Format {RoleType Role=PujjoAudioDmic;};
 static int fail, pages, mapping, lease, held, calls;
 static MDL mdl{};
-alignas(4096) static unsigned char storage[12288];
+alignas(4096) static unsigned char storage[40960];
 struct Port {
  PMDL AllocatePagesForMdl(PHYSICAL_ADDRESS high,size_t count) {
    assert(held && !pages && high.QuadPart>0); ++calls;
@@ -127,6 +127,15 @@ int main() {
  assert(!s.AllocateBufferWithNotification(2,9600,&out,&actual,&offset,&cache));
  assert(lease&&actual==9600);
  s.FreeBufferWithNotification(out,actual);assert(!pages&&!mapping&&!lease);
+ for(int role=1;role<=3;role++) {
+   s.m_format.Role=static_cast<RoleType>(role);
+   assert(s.AllocateBufferWithNotification(2,38416,&out,&actual,&offset,&cache)==STATUS_INVALID_BUFFER_SIZE);
+   assert(!pages&&!mapping&&!lease&&!held&&!out&&!actual);
+   assert(!s.AllocateBufferWithNotification(2,38400,&out,&actual,&offset,&cache));
+   assert(lease&&mapping&&pages&&actual==38400);
+   s.FreeBufferWithNotification(out,actual);
+   assert(!pages&&!mapping&&!lease&&!held);
+ }
 }
 """
 with tempfile.TemporaryDirectory() as d:
@@ -137,4 +146,4 @@ with tempfile.TemporaryDirectory() as d:
     subprocess.run([cxx,"-std=c++17","-Wall","-Wextra","-Werror",
                     *shlex.split(os.environ.get("CFLAGS","")),str(p),"-o",str(exe)],check=True)
     subprocess.run([str(exe)],check=True,timeout=10)
-print("PASS: production PortCls voice page allocation, partial/malformed MDL rollback, synchronous parent drain and repeated free")
+print("PASS: production PortCls V5 page allocation for all four roles, partial/malformed MDL rollback, synchronous parent drain and repeated free")

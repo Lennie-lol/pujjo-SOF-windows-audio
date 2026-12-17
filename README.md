@@ -1,5 +1,9 @@
 # Pujjo SOF Windows Audio Driver
 
+**V32 development branch** &mdash; [Implementation and admission limits](docs/PUJJO_V32_FUNCTIONAL_AUDIO.md).
+The managed SOF client requires a qualified controller service. Physical boot and audio remain disabled.
+Do not install these development targets on a Chromebook.
+
 **Experimental open-source Windows 11 audio driver development for Google Pujjo / Pujjo1e Chromebooks**  
 **Build milestone (2026-11-17):** GitHub Actions #10 on `main` passed the WDK
 Debug and Release builds plus portable regressions. Windows 11 VM Debug and

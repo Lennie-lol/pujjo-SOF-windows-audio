@@ -86,10 +86,10 @@ static BOOLEAN Profile(SESSION *s,ULONG role)
     PJ_ROUTE_INFO *r=&s->Info[role];
     PUJJO_PERIPHERAL_INTERFACE *p=&r->Peripheral;
     pj_ids ids={0,1,0,1,0};
-    if (r->Role!=role || !r->GainCeilingQ31 || r->GainCeilingQ31>0x7fffffffu ||
+    if (r->Role!=role || r->Profile.BoardQualified!=1 || !r->GainCeilingQ31 || r->GainCeilingQ31>0x7fffffffu ||
         !pj_route_build(&s->Graph,&s->Modules,&ids,role,r->Gateway,r->GatewayBytes)) return FALSE;
     if (role==PJ_ARRAY) return TRUE;
-    if (!r->Profile.BoardQualified || p->Header.Size!=sizeof(*p) ||
+    if (p->Header.Size!=sizeof(*p) ||
         p->Header.Version!=PUJJO_PERIPHERAL_CONTROL_VERSION || !p->Header.Context ||
         !p->Prepare || !p->Shutdown || !p->IsActive) return FALSE;
     if (role==PJ_SPEAKER) return p->Kind==PUJJO_CONTROL_AMP &&
@@ -97,12 +97,14 @@ static BOOLEAN Profile(SESSION *s,ULONG role)
         (r->Profile.SdbPolarity==PujjoAnalogSdbActiveLow ||
          r->Profile.SdbPolarity==PujjoAnalogSdbActiveHigh);
     return p->Kind==PUJJO_CONTROL_CODEC && p->ReadJack && r->ClockSettleMs &&
-        r->ClockSettleMs<=500 && r->Profile.Codec.board_qualified &&
-        r->Profile.Codec.jd1_qualified && r->Profile.Codec.routes==
+        r->ClockSettleMs<=500 && r->Profile.Codec.board_qualified==1 &&
+        r->Profile.Codec.jd1_qualified==1 && r->Profile.Codec.routes==
         (role==PJ_PHONES?PJ5682S_ROUTE_DAC:PJ5682S_ROUTE_ADC) &&
         r->Profile.Codec.mclk_hz==19200000 && r->Profile.Codec.bclk_hz==2400000 &&
         r->Profile.Codec.lrclk_hz==48000 && r->Profile.Codec.slot_bits==25 &&
-        !r->Profile.Codec.inverted_bclk && r->Profile.Codec.pll2_qualified &&
+        !r->Profile.Codec.inverted_bclk && r->Profile.Codec.pll2_qualified==1 &&
+        r->Profile.Codec.analog_path_prepared_muted==1 &&
+        r->Profile.Codec.pll2_settle_ms && r->Profile.Codec.pll2_settle_ms<=500 &&
         r->Profile.CodecAnalog.count && r->Profile.CodecAnalog.count<=PJ5682S_MAX_ANALOG_STEPS;
 }
 
@@ -150,7 +152,10 @@ static NTSTATUS Period(STREAM *t,ULONGLONG seq,PUCHAR scratch,ULONG bytes,
     NTSTATUS result=STATUS_DEVICE_NOT_READY;
     KeAcquireSpinLock(&t->Lock,&irql);
     if (t->Active && !s->Lost && !s->Closing && !s->Fault) {
-        BOOLEAN valid=seq<MAXULONGLONG-t->Origin;
+        PUJJO_PERIPHERAL_INTERFACE *p=&s->Info[role].Peripheral;
+        /* IsActive is an atomic snapshot, valid at DISPATCH_LEVEL. */
+        BOOLEAN valid=seq<MAXULONGLONG-t->Origin &&
+            (role==PJ_ARRAY || p->IsActive(p->Header.Context,t));
         seq+=t->Origin;
         valid=valid && (fill?
             (!t->Capture && seq==t->Filled && seq-t->Completed<2):
@@ -395,7 +400,7 @@ static NTSTATUS Position(PVOID ctx,PVOID stream,PULONG offset)
     KIRQL irql;
     if (!t || !offset || ctx!=t->Endpoint) return STATUS_INVALID_PARAMETER;
     KeAcquireSpinLock(&t->Lock,&irql);
-    if (t->Active && !t->Endpoint->Parent->Closing && !t->Endpoint->Parent->Fault) {
+    if (t->Active && !t->Endpoint->Parent->Lost && !t->Endpoint->Parent->Closing && !t->Endpoint->Parent->Fault) {
         *offset=t->Position;
         status=STATUS_SUCCESS;
     }
@@ -410,7 +415,7 @@ static NTSTATUS ReadPacket(PVOID ctx,PVOID stream,PULONG number,PULONGLONG qpc,P
     if (!t || !number || !qpc || !more || ctx!=t->Endpoint || !t->Capture)
         return STATUS_INVALID_PARAMETER;
     KeAcquireSpinLock(&t->Lock,&irql);
-    if (t->Active && !t->Endpoint->Parent->Closing && !t->Endpoint->Parent->Fault &&
+    if (t->Active && !t->Endpoint->Parent->Lost && !t->Endpoint->Parent->Closing && !t->Endpoint->Parent->Fault &&
         t->Completed!=t->Read) {
         if (t->Completed-t->Read>2) t->Read=t->Completed-2;
         *number=(ULONG)t->Read;

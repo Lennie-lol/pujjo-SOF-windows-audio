@@ -46,6 +46,7 @@ static int geometry(PJ_DWORD role, const PJ_BYTE *blob, PJ_DWORD bytes)
 /* Base module config and input format, Intel IPC4, in DWORDs. */
 static void base(PJ_DWORD *p,const pj_firmware_config *cfg,int array)
 {
+    /* Preserve zero CPC (firmware maximum clock). Do not invent timing data. */
     p[0]=cfg->cpc; p[1]=cfg->ibs; p[2]=cfg->obs;
     p[3]=(cfg->instance_bytes+4095u)/4096u;
     p[4]=48000; p[5]=32; p[6]=array?0xffff3210u:0xffffff10u;
@@ -78,7 +79,7 @@ int pj_route_build(pj_route *r,const pj_modules *m,const pj_ids *id,
         id->copier_a>255 || id->copier_b>255 || id->gain>255 ||
         pj_firmware_plan_ll(&m->copier,n,n,&c,&cp)!=PJ_CATALOG_OK ||
         pj_firmware_plan_ll(&m->gain,n,n,&g,&gp)!=PJ_CATALOG_OK ||
-        cp*2+gp>20 || !c.cpc || !g.cpc) return 0;
+        cp*2+gp>20) return 0;
     host=(capture?0x100u:0u)|(id->host_tag-1);
     dai=role==PJ_ARRAY?0xb00u:role==PJ_HEADSET?0xd00u:role==PJ_SPEAKER?0xc10u:0xc00u;
     r->source_bytes=copier(r->source,&c,role==PJ_ARRAY,capture?dai:host,capture?blob:0,bytes);
