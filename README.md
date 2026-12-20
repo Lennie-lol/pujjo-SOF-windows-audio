@@ -1,5 +1,7 @@
 # Pujjo SOF Windows Audio Driver
 
+[Physical Pujjo1e Intel SST assessment and read-only NHLT query](docs/PUJJO_2609_NHLT.md)
+
 **V32 development branch** &mdash; [Implementation and admission limits](docs/PUJJO_V32_FUNCTIONAL_AUDIO.md).
 The managed SOF client requires a qualified controller service. Physical boot and audio remain disabled.
 Do not install these development targets on a Chromebook.

@@ -1,5 +1,7 @@
 # Pujjo N100 and Intel SST 10.29.0.12571
 
+**Physical Pujjo1e update** — [HDAS trace, firmware build and live query](PUJJO_2609_NHLT.md). The PCI model matches. The reviewed build leaves NHLT unadvertised. Hold Windows binding tests.
+
 **Keep the current HDMI stack.** The Intel package has a credible ADL-N boot path. There is no demonstrated safe installation on this board. Investigate PDM capture first. Nothing here installs a driver, exercises DMA, changes firmware or enables a speaker. No Windows target was available for this investigation.
 
 ## First hardware check

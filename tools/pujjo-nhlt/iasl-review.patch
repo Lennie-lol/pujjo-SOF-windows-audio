@@ -1,0 +1,10 @@
+--- a/source/components/dispatcher/dswload.c
++++ b/source/components/dispatcher/dswload.c
+@@ -360 +360,6 @@
+-                if (Node->Flags & ANOBJ_IS_EXTERNAL)
++                if ((Node->Flags & ANOBJ_IS_EXTERNAL) ||
++                    !memcmp(Node->Name.Ascii, "CNMT", 4) ||
++                    !memcmp(Node->Name.Ascii, "SBTE", 4) ||
++                    !memcmp(Node->Name.Ascii, "GBTE", 4) ||
++                    !memcmp(Node->Name.Ascii, "BTRK", 4) ||
++                    !memcmp(Node->Name.Ascii, "GBTR", 4))
