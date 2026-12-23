@@ -17,8 +17,9 @@ for raw, halted in ((0, False), (1, False), (5, False),
     assert bool(raw & 0x80000000) == halted
 
 boot = loader.split("NTSTATUS\nSofStartFirmwareBoot(", 1)[1]
-file_read = loader.split("NTSTATUS\nSofLoadFirmwareFile(", 1)[1].split("VOID\nSofFreeFirmwareBuffer(", 1)[0]
-length_check = file_read.index("fileInfo.EndOfFile.QuadPart != SOF_ADLN_IPC4_IMAGE_BYTES")
+assert "return PjReadExact(SOF_ADLN_IPC4_IMAGE_BYTES,path,buffer,bytes);" in loader
+file_read = loader.split("PjReadExact(ULONG expectedBytes,", 1)[1].split("VOID\nSofFreeFirmwareBuffer(", 1)[0]
+length_check = file_read.index("fileInfo.EndOfFile.QuadPart != expectedBytes")
 assert length_check < file_read.index("return STATUS_FILE_INVALID;") < file_read.index("ExAllocatePool2(")
 assert "ioStatus.Information != fileSize" in file_read
 assert "ImageBytes != SOF_ADLN_IPC4_IMAGE_BYTES" in loader

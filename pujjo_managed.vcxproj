@@ -16,6 +16,7 @@
  </ItemDefinitionGroup>
  <ItemGroup>
   <ClCompile Include="src\driver\managed\PujjoManaged.c" />
+  <ClCompile Include="src\driver\managed\PujjoIpc3.c" />
   <ClCompile Include="src\driver\managed\PujjoRoute.c" />
   <ClCompile Include="src\driver\PujjoBoardGuard.c" />
   <ClCompile Include="src\driver\PujjoBoardId.c" />

@@ -20,7 +20,7 @@ int pj_load_modules(const PJ_BYTE *ri, PJ_SIZE bytes, pj_modules *m)
 
 /* Compare every field of the independent recovery-derived v1.5 proposal.
  * A match is necessary but never qualifies the board or the clocks. */
-static int geometry(PJ_DWORD role, const PJ_BYTE *blob, PJ_DWORD bytes)
+int pj_geometry(PJ_DWORD role, const PJ_BYTE *blob, PJ_DWORD bytes)
 {
     pj_dmic_profile info;
     PJ_DWORD i, speaker=role==PJ_SPEAKER;
@@ -71,7 +71,7 @@ int pj_route_build(pj_route *r,const pj_modules *m,const pj_ids *id,
     pj_firmware_config c,g;
     if (!r) return 0;
     r->pages=0;
-    if (!m || !id || !geometry(role,blob,bytes) || id->pipeline>255 ||
+    if (!m || !id || !pj_geometry(role,blob,bytes) || id->pipeline>255 ||
         !id->host_tag || id->host_tag>15 || id->copier_a==id->copier_b ||
         id->copier_a>=m->copier.module.instance_max_count ||
         id->copier_b>=m->copier.module.instance_max_count ||

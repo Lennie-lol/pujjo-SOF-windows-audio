@@ -186,8 +186,8 @@ SofParseFirmwareImage(
  * @param[out] Size       Pointer to receive file size in bytes.
  * @return STATUS_SUCCESS on success, or an NTSTATUS failure code.
  */
-NTSTATUS
-SofLoadFirmwareFile(
+static NTSTATUS
+PjReadExact(ULONG expectedBytes,
     _In_ PCWSTR FilePath,
     _Out_ PVOID *Buffer,
     _Out_ PULONG Size
@@ -240,13 +240,13 @@ SofLoadFirmwareFile(
         return status;
     }
 
-    /* The only bootable file is the pinned ADL-N image. Bound nonpaged
+    /* Bound nonpaged
      * pool use before allocating or reading an untrusted file length. */
-    if (fileInfo.EndOfFile.QuadPart != SOF_ADLN_IPC4_IMAGE_BYTES) {
+    if (fileInfo.EndOfFile.QuadPart != expectedBytes) {
         ZwClose(fileHandle);
         return STATUS_FILE_INVALID;
     }
-    fileSize = SOF_ADLN_IPC4_IMAGE_BYTES;
+    fileSize = expectedBytes;
 
     rawBuffer = ExAllocatePool2(POOL_FLAG_NON_PAGED, fileSize, SOF_POOL_TAG);
     if (!rawBuffer) {
@@ -280,6 +280,42 @@ SofLoadFirmwareFile(
 
     return STATUS_SUCCESS;
 }
+
+NTSTATUS
+SofLoadFirmwareFile(PCWSTR path, PVOID *buffer, ULONG *bytes)
+{
+    return PjReadExact(SOF_ADLN_IPC4_IMAGE_BYTES,path,buffer,bytes);
+}
+
+#ifdef PJ_MANAGED_CLIENT
+#include "managed/PujjoIpc3.h"
+NTSTATUS PjReadIpc3(BOOLEAN topology,PVOID *buffer)
+{
+    static const UCHAR pins[2][32]={
+        {0xe3,0x48,0x9d,0xcb,0x27,0x7e,0x87,0xee,0xe8,0xbc,0x09,0x1a,0xb7,0xd5,0x11,0x63,0xa6,0x3c,0x85,0x54,0x1c,0x22,0x52,0x27,0x75,0x12,0x2b,0x54,0x26,0x37,0x69,0xf3},
+        {0xb0,0xc0,0x8e,0x8f,0x0e,0xf9,0x06,0x73,0x20,0xb2,0xf4,0x25,0x1d,0x11,0x0c,0x57,0xdf,0xa2,0x84,0x98,0x82,0x76,0x39,0xb8,0x25,0x0e,0xc0,0x56,0xd3,0x90,0x67,0x5e}
+    };
+    ULONG bytes=0;
+    UCHAR digest[32];
+    BCRYPT_ALG_HANDLE alg=NULL;
+    NTSTATUS status=topology?
+        PjReadExact(49907,L"\\SystemRoot\\System32\\drivers\\intel\\sof-tplg\\sof-adl-rt1019-rt5682.tplg",buffer,&bytes):
+        PjReadExact(PJ3_IMAGE,L"\\SystemRoot\\System32\\drivers\\intel\\sof\\community\\sof-adl-n.ri",buffer,&bytes);
+    if (status!=STATUS_SUCCESS) return status;
+    status=BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,NULL,0);
+    if (status==STATUS_SUCCESS) {
+        status=BCryptHash(alg,NULL,0,*buffer,bytes,digest,sizeof(digest));
+        BCryptCloseAlgorithmProvider(alg,0);
+        if (status==STATUS_SUCCESS && !RtlEqualMemory(digest,pins[topology?1:0],sizeof(digest)))
+            status=STATUS_INVALID_IMAGE_HASH;
+    }
+    if (status!=STATUS_SUCCESS) {
+        ExFreePoolWithTag(*buffer,SOF_POOL_TAG);
+        *buffer=NULL;
+    }
+    return status;
+}
+#endif
 
 /**
  * @brief Frees a kernel memory buffer allocated by SofLoadFirmwareFile.

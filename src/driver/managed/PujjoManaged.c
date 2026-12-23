@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* Persistent, single-route IPC4 audio client. A separate qualified controller
+/* Persistent, single-route IPC3 or IPC4 audio client. A separate qualified controller
  * owner is required. No physical activation in this source-only build. */
 #include <ntddk.h>
 #include <wdf.h>
 #include <initguid.h>
 #include "PujjoOwner.h"
+#include "PujjoIpc3.h"
+NTSTATUS PjReadIpc3(BOOLEAN,PVOID *);
 #include "PujjoBoardGuard.h"
 
 NTSTATUS PjControllerAdmission(PVOID);
@@ -30,6 +32,9 @@ struct _SESSION {
     WDFDEVICE Device;
     KMUTEX Control;
     PJ_OWNER Owner;
+    PJ_OWNER3 V3;
+    BOOLEAN Ipc3, Triggered;
+    ULONG Component, Tag;
     PVOID Token;
     volatile LONG Closing, Lost, Fault;
     BOOLEAN Referenced, Attempted, Online;
@@ -74,9 +79,31 @@ static NTSTATUS Send(SESSION *s, pj_ipc4_packet *q, BOOLEAN config)
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS Request3(SESSION *s,ULONG cmd)
+{
+    pj3_request q;
+    UCHAR reply[20]={0};
+    ULONG n=0;
+    NTSTATUS status;
+    if (!Live(s) || !s->Token || !pj3_encode(&q,cmd,s->Component,s->Tag))
+        return Fault(s,STATUS_DEVICE_NOT_READY);
+    status=s->V3.Request(s->Token,(const UCHAR *)&q,q.word[0],reply,sizeof(reply),&n);
+    if (status!=STATUS_SUCCESS || !Live(s) || !pj3_reply(&q,reply,n))
+        return Fault(s,status);
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS Command(SESSION *s,enum pj_edge op,ULONG gain)
 {
     pj_ipc4_packet q;
+    if (s->Ipc3) {
+        NTSTATUS status;
+        if (!Live(s) || op!=PJ_GAIN || gain>s->Info[PJ_PHONES].GainCeilingQ31)
+            return Fault(s,STATUS_DEVICE_NOT_READY);
+        status=s->V3.Level(s->Token,gain);
+        if (status!=STATUS_SUCCESS || !Live(s)) return Fault(s,status);
+        return STATUS_SUCCESS;
+    }
     if (!pj_command(&s->Graph,op,gain,&q)) return Fault(s,STATUS_INVALID_PARAMETER);
     return Send(s,&q,FALSE);
 }
@@ -87,7 +114,8 @@ static BOOLEAN Profile(SESSION *s,ULONG role)
     PUJJO_PERIPHERAL_INTERFACE *p=&r->Peripheral;
     pj_ids ids={0,1,0,1,0};
     if (r->Role!=role || r->Profile.BoardQualified!=1 || !r->GainCeilingQ31 || r->GainCeilingQ31>0x7fffffffu ||
-        !pj_route_build(&s->Graph,&s->Modules,&ids,role,r->Gateway,r->GatewayBytes)) return FALSE;
+        (s->Ipc3 ? (role!=PJ_PHONES || !pj_geometry(role,r->Gateway,r->GatewayBytes)) :
+         !pj_route_build(&s->Graph,&s->Modules,&ids,role,r->Gateway,r->GatewayBytes))) return FALSE;
     if (role==PJ_ARRAY) return TRUE;
     if (p->Header.Size!=sizeof(*p) ||
         p->Header.Version!=PUJJO_PERIPHERAL_CONTROL_VERSION || !p->Header.Context ||
@@ -106,6 +134,36 @@ static BOOLEAN Profile(SESSION *s,ULONG role)
         r->Profile.Codec.analog_path_prepared_muted==1 &&
         r->Profile.Codec.pll2_settle_ms && r->Profile.Codec.pll2_settle_ms<=500 &&
         r->Profile.CodecAnalog.count && r->Profile.CodecAnalog.count<=PJ5682S_MAX_ANALOG_STEPS;
+}
+
+/* Control mutex held. CloseLocked consumes even a failed Cold token.
+ * A boot-only session remains online when the owner lacks a qualified
+ * headset description. No endpoint is published in that case. */
+static NTSTATUS Begin3(SESSION *s,PVOID ri,PVOID tplg)
+{
+    UCHAR ready[PJ3_READY]={0};
+    ULONG n=0;
+    NTSTATUS status;
+    if (s->Lost || s->Closing || PjControllerAdmission(NULL)!=STATUS_SUCCESS ||
+        !pj3_image(ri,PJ3_IMAGE)) return STATUS_DEVICE_NOT_READY;
+    status=s->V3.Cold(s->Owner.Header.Context,(PUCHAR)ri+PJ3_PREFIX,PJ3_IMAGE-PJ3_PREFIX,
+                      &s->Token,ready,sizeof(ready),&n);
+    if (status!=STATUS_SUCCESS || !s->Token || s->Lost || s->Closing || !pj3_ready(ready,n))
+        return Fault(s,status);
+    status=s->Owner.Describe(s->Token,PJ_PHONES,&s->Info[PJ_PHONES]);
+    if (s->Lost || s->Closing) return STATUS_NO_SUCH_DEVICE;
+    if (status==STATUS_SUCCESS) {
+        if (!Profile(s,PJ_PHONES)) return STATUS_DEVICE_CONFIGURATION_ERROR;
+        s->Component=MAXULONG;
+        status=s->V3.Phones(s->Token,tplg,49907,&s->Component);
+        if (status!=STATUS_SUCCESS || s->Lost || s->Closing || s->Component==MAXULONG)
+            return Fault(s,status);
+        s->Endpoints[PJ_PHONES].Parent=s;
+        s->Endpoints[PJ_PHONES].Role=PJ_PHONES;
+        s->Endpoints[PJ_PHONES].Available=TRUE;
+    } else if (status!=STATUS_NOT_SUPPORTED && status!=STATUS_NOT_FOUND) return Fault(s,status);
+    s->Online=TRUE;
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS Begin(SESSION *s,PUCHAR image,ULONG bytes)
@@ -201,12 +259,18 @@ static NTSTATUS Stop(SESSION *s,STREAM *t)
         if (p->Shutdown(p->Header.Context,t)!=STATUS_SUCCESS) bad=TRUE;
         t->Powered=FALSE;
     }
+    if (s->Triggered) {
+        if (Live(s) && Request3(s,PJ3_STOP)!=STATUS_SUCCESS) bad=TRUE;
+        s->Triggered=FALSE;
+    }
     if (t->Started) {
         if (s->Owner.Stop(t->Reserved)!=STATUS_SUCCESS) bad=TRUE;
         t->Started=FALSE;
     }
     if (t->Created && !s->Lost && !s->Fault) {
-        if (Command(s,PJ_PAUSE,0)!=STATUS_SUCCESS || Command(s,PJ_RESET,0)!=STATUS_SUCCESS ||
+        if (s->Ipc3) {
+            if (Live(s) && Request3(s,PJ3_FREE)!=STATUS_SUCCESS) bad=TRUE;
+        } else if (Command(s,PJ_PAUSE,0)!=STATUS_SUCCESS || Command(s,PJ_RESET,0)!=STATUS_SUCCESS ||
             Command(s,PJ_DELETE,0)!=STATUS_SUCCESS) bad=TRUE;
     }
     t->Created=FALSE;
@@ -226,16 +290,32 @@ static NTSTATUS Run(SESSION *s,STREAM *t)
     PJ_ROUTE_INFO *r=&s->Info[role];
     PUJJO_PERIPHERAL_INTERFACE *p=&r->Peripheral;
     pj_ids ids={0};
-    NTSTATUS status=s->Owner.Reserve(s->Token,role,t->Frames,&ids,&t->Reserved);
-    if (status!=STATUS_SUCCESS || !t->Reserved) return Fault(s,status);
-    if (ids.pipeline>=s->Caps.max_pipelines ||
-        !pj_route_build(&s->Graph,&s->Modules,&ids,role,r->Gateway,r->GatewayBytes))
-        return Fault(s,STATUS_DEVICE_CONFIGURATION_ERROR);
-    for (i=0;i<RTL_NUMBER_OF(ops);i++) {
-        if (!Live(s)) return STATUS_DEVICE_NOT_READY;
-        status=Command(s,ops[i],0);
+    NTSTATUS status;
+    if (s->Ipc3) {
+        if (role!=PJ_PHONES || !Live(s)) return STATUS_DEVICE_NOT_READY;
+        s->Tag=0;
+        status=s->V3.ReservePhones(s->Token,t->Frames,&s->Tag,&t->Reserved);
+        if (status!=STATUS_SUCCESS || !t->Reserved) return Fault(s,status);
+        status=Command(s,PJ_GAIN,0);
         if (status!=STATUS_SUCCESS) return status;
-        if (!i) t->Created=TRUE;
+        status=Request3(s,PJ3_PARAMS);
+        if (status!=STATUS_SUCCESS) return status;
+        t->Created=TRUE;
+        status=Request3(s,PJ3_START);
+        if (status!=STATUS_SUCCESS) return status;
+        s->Triggered=TRUE;
+    } else {
+        status=s->Owner.Reserve(s->Token,role,t->Frames,&ids,&t->Reserved);
+        if (status!=STATUS_SUCCESS || !t->Reserved) return Fault(s,status);
+        if (ids.pipeline>=s->Caps.max_pipelines ||
+            !pj_route_build(&s->Graph,&s->Modules,&ids,role,r->Gateway,r->GatewayBytes))
+            return Fault(s,STATUS_DEVICE_CONFIGURATION_ERROR);
+        for (i=0;i<RTL_NUMBER_OF(ops);i++) {
+            if (!Live(s)) return STATUS_DEVICE_NOT_READY;
+            status=Command(s,ops[i],0);
+            if (status!=STATUS_SUCCESS) return status;
+            if (!i) t->Created=TRUE;
+        }
     }
     if (!Live(s)) return STATUS_DEVICE_NOT_READY;
     if (role!=PJ_ARRAY) {
@@ -493,6 +573,21 @@ static NTSTATUS Prepare(WDFDEVICE device,WDFCMRESLIST raw,WDFCMRESLIST translate
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     /* Never interpret the appearance of an interface as DMA admission. */
     if (PjControllerAdmission(NULL)!=STATUS_SUCCESS) return STATUS_DEVICE_NOT_READY;
+    status=WdfFdoQueryForInterface(device,&GUID_PUJJO_MANAGED_IPC3,
+        &s->V3.Common.Header,sizeof(s->V3),3,NULL);
+    if (status==STATUS_SUCCESS) {
+        *p=s->V3.Common;
+        s->Referenced=p->Header.Size>=sizeof(INTERFACE) && p->Header.InterfaceDereference!=NULL;
+        if (!s->Referenced || p->Header.Size!=sizeof(s->V3) || p->Header.Version!=3 ||
+            !p->Header.Context || !p->Header.InterfaceReference || !p->Describe || !p->Jack ||
+            !p->Start || !p->Stop || !p->Release || !p->End ||
+            !s->V3.Cold || !s->V3.Phones || !s->V3.ReservePhones || !s->V3.Request ||
+            !s->V3.Level || p->Vendor!=0x8086 || p->Device!=0x54c8)
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        s->Ipc3=TRUE;
+        return STATUS_SUCCESS;
+    }
+    if (status!=STATUS_NOT_SUPPORTED && status!=STATUS_NOINTERFACE) return STATUS_DEVICE_CONFIGURATION_ERROR;
     status=WdfFdoQueryForInterface(device,&GUID_PUJJO_MANAGED_SOF,&p->Header,sizeof(*p),1,NULL);
     if (status!=STATUS_SUCCESS) return STATUS_DEVICE_CONFIGURATION_ERROR;
     s->Referenced=p->Header.Size>=sizeof(INTERFACE) && p->Header.InterfaceDereference!=NULL;
@@ -519,19 +614,28 @@ static NTSTATUS CloseLocked(SESSION *s)
 static NTSTATUS Enter(WDFDEVICE device,WDF_POWER_DEVICE_STATE previous)
 {
     SESSION *s=Session(device);
-    PVOID ri=NULL;
+    PVOID ri=NULL,tplg=NULL;
     ULONG bytes=0;
     NTSTATUS status;
     if (previous!=WdfPowerDeviceD3Final || !s->Referenced || s->Attempted ||
         s->Closing || s->Lost || PjControllerAdmission(NULL)!=STATUS_SUCCESS)
         return STATUS_DEVICE_NOT_READY;
     s->Attempted=TRUE;
-    status=SofLoadFirmwareFile(L"\\SystemRoot\\System32\\drivers\\intel\\sof-ipc4\\adl-n\\sof-adl-n.ri",&ri,&bytes);
+    if (s->Ipc3) {
+        status=PjReadIpc3(FALSE,&ri);
+        if (status!=STATUS_SUCCESS) return status;
+        status=PjReadIpc3(TRUE,&tplg);
+        if (status!=STATUS_SUCCESS) {
+            SofFreeFirmwareBuffer(ri);
+            return status;
+        }
+    } else status=SofLoadFirmwareFile(L"\\SystemRoot\\System32\\drivers\\intel\\sof-ipc4\\adl-n\\sof-adl-n.ri",&ri,&bytes);
     if (status!=STATUS_SUCCESS) return status;
     Lock(s);
-    status=Begin(s,ri,bytes);
+    status=s->Ipc3?Begin3(s,ri,tplg):Begin(s,ri,bytes);
     if (status!=STATUS_SUCCESS) CloseLocked(s);
     Unlock(s);
+    if (tplg) SofFreeFirmwareBuffer(tplg);
     SofFreeFirmwareBuffer(ri);
     return status;
 }

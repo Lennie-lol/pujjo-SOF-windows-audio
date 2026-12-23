@@ -27,3 +27,4 @@ int pj_plan_pcm(PJ_DWORD role, PJ_DWORD request, PJ_DWORD *bytes, PJ_DWORD *fram
 /* CPU-only buffers, disjoint, little endian. One complete period. */
 int pj_period(PJ_DWORD role, PJ_DWORD frames, PJ_BYTE *client, PJ_DWORD clientBytes,
               PJ_BYTE *wire, PJ_DWORD wireBytes);
+int pj_geometry(PJ_DWORD role,const PJ_BYTE *blob,PJ_DWORD bytes);

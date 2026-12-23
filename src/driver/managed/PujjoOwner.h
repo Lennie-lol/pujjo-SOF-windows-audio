@@ -50,3 +50,27 @@ typedef struct {
     NTSTATUS (*Release)(PVOID);
     NTSTATUS (*End)(PVOID);
 } PJ_OWNER;
+
+/* V3 shares the V1 CPU stream and lifetime operations only. Never invoke
+ * V1 Begin/Exchange/Reserve on this interface. Same DMA, mute, removal
+ * and display obligations. No provider or admission in this tree. */
+DEFINE_GUID(GUID_PUJJO_MANAGED_IPC3,0xce7d8f8e,0x3569,0x41ec,0xa5,0x21,0xc0,0x8c,0x73,0x20,0xfa,0x65);
+typedef struct {
+    PJ_OWNER Common;
+    /* Borrow only for duration of call. Cold ROM download from $CPD.
+     * Copy fresh UPBOX FW_READY before BUSY/DONE ACK. Retain DSP in D0.
+     * Poison token and mute on panic, reboot, timeout or lost interrupts. */
+    NTSTATUS (*Cold)(PVOID,const UCHAR *,ULONG,PVOID *,PUCHAR,ULONG,PULONG);
+    /* Install only muted pipeline 2 from the pinned topology. Return the
+     * allocated PCM1P component, not the PCM number. End destroys graph. */
+    NTSTATUS (*Phones)(PVOID,const UCHAR *,ULONG,PULONG);
+    /* Own private 65536-byte HDA ring with 4096-byte periods. Adapt CPU
+     * callback cadence without changing V1 lead bounds or QPC semantics.
+     * Reject if the bridge or address-free HDA mode isn't supported. */
+    NTSTATUS (*ReservePhones)(PVOID,ULONG,PULONG,PVOID *);
+    /* Serialize DOWNBOX write, HIPCIDR BUSY and HIPCIDA DONE. Copy reply
+     * before W1C. A separate HIPCTDR BUSY is never a completion. */
+    NTSTATUS (*Request)(PVOID,const UCHAR *,ULONG,PUCHAR,ULONG,PULONG);
+    /* Translate Q31 to qualified PGA2.0 limits. Zero requires hard mute. */
+    NTSTATUS (*Level)(PVOID,ULONG);
+} PJ_OWNER3;
