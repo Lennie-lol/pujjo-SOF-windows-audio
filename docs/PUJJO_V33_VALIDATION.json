@@ -1,0 +1,727 @@
+{
+  "driver_revision": "ae7233f8615e144b3cea722e19ff3ec9185fe9b1",
+  "physical_windows_testing": false,
+  "controller_admission": "STATUS_NOT_SUPPORTED",
+  "wdk_run": "https://github.com/Lennie-lol/pujjo-SOF-windows-audio/actions/runs/51376350135",
+  "log_archive_sha256": "163fe513361d7f44e2255e04e55b30a6428cca76fb64c4adba152514d235d5cf",
+  "x64": {
+    "Debug": {
+      "managed_errors": 0,
+      "managed_warnings": 0,
+      "sha256": {
+        "pujjo_parent_review.sys": "5A4B543FF43FD925C87E46C555C5C90B594C075860833F69C757A91D863430E8",
+        "pujjo_ipc4_client.sys": "58E412E003C1FBB3779F15E7F0BE1A8F149BFB6B772583CDAC21D77D651A7EBC",
+        "pujjo_rom_boot.sys": "3B9056B319AE5DB947188505057ED5E7ED2D7CD83E8D89E8756EDA3BA2336063",
+        "pujjo_managed.sys": "7D41F183763DCD796AFB2D5F1D9789995A644C928FC1B03B1B971994EC6ED374",
+        "pujjo_audio.sys": "372E4B9C33DDF96EAD61B6628AA0B2AF369201D664718AC49542FFC9A7123EE4",
+        "pujjo_rt5682_probe.sys": "800298AC2D56696C661EE8AC982315C33CB9D9A0A1A6056B4B51696C8D54DEA7",
+        "pujjo_rt1019_probe.sys": "DBC602F01582BA4A89E23645A2CC1DF3B40114963108A16AA1C75275CF740200",
+        "amp-control": "9B9137E7A40A4A272EA093999FB71AB2A6FBE8BE3AA95C691C552C61C7D63B2F",
+        "codec-control": "9C132457EA0414AD1E9336857AADEBBAEE77FA0368E0D3FF79C0F8AD73013594"
+      },
+      "checked_managed_symbols": [
+        "PjControllerAdmission",
+        "pj3_image",
+        "pj3_ready",
+        "pj3_encode",
+        "pj3_reply",
+        "pj_command",
+        "pj_route_build",
+        "pj_load_modules",
+        "pj_period",
+        "pj_ipc4_fw_boot_caps",
+        "PjValidateImage"
+      ]
+    },
+    "Release": {
+      "managed_errors": 0,
+      "managed_warnings": 0,
+      "sha256": {
+        "pujjo_parent_review.sys": "563E0F2CF017488A94901142FC92753B4D064AB8BA03E1E6E982E74FEDD1DA7D",
+        "pujjo_ipc4_client.sys": "3EA512C6EA325FFDECB0E52EBCF20C0CBFCA8378DE77FB31168D056198FF79BA",
+        "pujjo_rom_boot.sys": "258480747A6D758939B387B0BF7890B12F73A4581DB967A1318FCA18A91045D6",
+        "pujjo_managed.sys": "B12AF80EE9CC53FA34AD4130941D9E95525F1D7C2B43EBFB1F6C9A7758B1B0CC",
+        "pujjo_audio.sys": "9AC7471F248FBC3597E6D5818B00776DE6BC1FC49CCF4F203D5CF65F208DF0E4",
+        "pujjo_rt5682_probe.sys": "CB2627EBA484ACE6A1605F3F51D35C5D19A08B79C51D1CEA334633332B2ADA63",
+        "pujjo_rt1019_probe.sys": "7FDD1B3623B758046AE303B1715308827FD7C6CDBD702EBE165EAE01A2774689",
+        "amp-control": "EABA00DF109D37464E6599CFA76180633F43A537F2B4028A676FC3132F9B113D",
+        "codec-control": "4235DE2AE274BE772A5468226FD05E5FF12483B69C638E3C23F5A9718D654D7F"
+      },
+      "checked_managed_symbols": [
+        "PjControllerAdmission",
+        "pj3_image",
+        "pj3_ready",
+        "pj3_encode",
+        "pj3_reply",
+        "pj_command",
+        "pj_route_build",
+        "pj_load_modules",
+        "pj_period",
+        "pj_ipc4_fw_boot_caps",
+        "PjValidateImage"
+      ]
+    }
+  },
+  "offline": {
+    "tests/test_topology_fallback.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_ssp_profile_contract.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_ssp_clock_arithmetic.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_analog_route_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_dmic_route_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_prepare_ssp_candidate.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_nhlt_graph_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_kmdf_security.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_bringup_static.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_bringup_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_pujjo_sof_fw_static.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_pujjo_sof_fw_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_rt1019p_static.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_rt1019p_amp_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_rt5682s_static.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_rt5682s_codec_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_acpi_parser.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_acpi_resource_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_device_map_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_pujjo_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_codec_init_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_headset_clock_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/verify_linux_topology.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "scripts/verify_upstream_integrity.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_sof_zephyr_log.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 1
+    },
+    "tests/run_resource_policy_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_loader_transport_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_audit_regressions.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_windows_transport_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_v16_static.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_dma_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_nhlt_bounds_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_windows_ci_v017.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_kernel_mock_abi_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_preinstall_guards.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_dsp_submission_preflight_static.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_forced_safe_kmdf_stub.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_diagnostic_prepare.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_diagnostic_disarm.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_dmic_diagnostic.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_v8_dmic_candidate.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_dmic_detection.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_dmic_dma_preflight.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_owned_dma_preflight.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_dma_journal.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_rom_dma_release.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_simplified_rom_boot.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_rom_halt_fail_closed.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_post_dma_rom_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_iccmax_transport.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_cold_boot_dpc.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_ipc4_boot_model_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_boot_speaker_integration_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_ipc4_protocol_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_ipc4_protocol_static.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_ipc4_evidence_collector_static.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_ipc4_pretest_safety.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_dma_plan_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_interrupt_boot_preflight.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_kmdf_irq_lifecycle.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_notification_race.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_capture_descriptor.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_voice_period.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_voice_page_lease.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_rom_preflight.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_power_acpi_preflight.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_read_only_resource_discovery.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_adsp_discovery.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_v29_adsp_contract.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_v29_parent.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_v30_boot.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_v32_routes.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_v32_periods.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_ipc_rundown.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_prepare_hardware_rollback.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_portcls_child.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/test_dmic_review_package.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_codec_control_tests.py": {
+      "status": "PASS",
+      "exit_code": 0,
+      "skipped_cases": 0
+    },
+    "tests/run_topology_evidence_tests.py": {
+      "status": "SKIP",
+      "reason": "External topology archive not bundled; test separately when available"
+    },
+    "tests/verify_kernel_reference.py": {
+      "status": "SKIP",
+      "reason": "External Linux kernel archive not bundled; test separately when available"
+    },
+    "tests/test_s0idle_and_d3.py": {
+      "status": "NOT RUN",
+      "reason": "Physical DUT test forbidden"
+    },
+    "tests/run_regression_suite.py": {
+      "status": "NOT RUN",
+      "reason": "Physical DUT test forbidden"
+    }
+  },
+  "separate_reference_checks": {
+    "linux": [
+      "PASS: Intel Alder Lake-N SOF PCI mapping [sound/soc/sof/intel/pci-tgl.c]",
+      "PASS: RTL1019 ACPI ID handled by rt1015p [sound/soc/codecs/rt1015p.c]",
+      "PASS: Amplifier SDB GPIO sequencing [sound/soc/codecs/rt1015p.c]",
+      "PASS: RT5682S clock/PLL handling [sound/soc/codecs/rt5682s.c]",
+      "PASS: RT5682S register control [sound/soc/codecs/rt5682s.c]",
+      "PASS: ADL RTL1019P machine match [sound/soc/intel/common/soc-acpi-intel-adl-match.c]",
+      "PASS: ADL RT5682S machine match [sound/soc/intel/common/soc-acpi-intel-adl-match.c]",
+      "PASS: RT1019P link setup [sound/soc/intel/boards/sof_rt5682.c]",
+      "PASS: RT5682S link support [sound/soc/intel/boards/sof_rt5682.c]",
+      "Kernel major version: 6",
+      "OK: 9 Linux-source reference checks; no files changed"
+    ],
+    "tplg": [
+      "PASS: topology 31 sections, SSP1 speaker/SSP0 headset/SSP2 BT markers",
+      "PASS: malformed and incompatible topology rejection",
+      "Topology from Linux audio ZIP, size 55343 B, SHA256 cdaf9b8274aa0be0f6406db1cf9ad405e0bde2626c8e106793d3238db27db1e5",
+      "PASS: topology reader tested; no hardware accessed"
+    ]
+  },
+  "ipc3_checks": {
+    "gcc": [
+      "PASS pinned artifacts, topology PCM IDs, headset caps, path and SSP clocks",
+      "PASS XMan windows, embedded ready record and negative mutations",
+      "PASS initial SSP0 DAI_CONFIG against topology HW config and vendor tokens",
+      "PASS PCM_PARAMS, START, STOP and FREE bytes and synthetic reply validation",
+      "PASS IPC3 DAI_CONFIG and PCM_PARAMS byte comparison with Linux v6.12 headers"
+    ],
+    "clang": [
+      "PASS pinned artifacts, topology PCM IDs, headset caps, path and SSP clocks",
+      "PASS XMan windows, embedded ready record and negative mutations",
+      "PASS initial SSP0 DAI_CONFIG against topology HW config and vendor tokens",
+      "PASS PCM_PARAMS, START, STOP and FREE bytes and synthetic reply validation",
+      "PASS IPC3 DAI_CONFIG and PCM_PARAMS byte comparison with Linux v6.12 headers"
+    ]
+  },
+  "linux_abi_sanitizers": [
+    "gcc PASS",
+    "clang PASS"
+  ],
+  "compiler_matrix": {
+    "gcc-strict-dmic-profile": "PASS",
+    "gcc-strict-board": "PASS",
+    "gcc-strict-resources": "PASS",
+    "gcc-strict-acpi": "PASS",
+    "gcc-strict-map": "PASS",
+    "gcc-strict-clock": "PASS",
+    "gcc-strict-firmware": "PASS",
+    "gcc-strict-catalog": "PASS",
+    "gcc-strict-profile-cache": "PASS",
+    "gcc-strict-codec-locked": "PASS",
+    "gcc-strict-codec-mock": "PASS",
+    "gcc-strict-amp-locked": "PASS",
+    "gcc-strict-amp-mock": "PASS",
+    "gcc-strict-init-locked": "PASS",
+    "gcc-strict-init-mock": "PASS",
+    "gcc-strict-run_loader_transport_tests": "PASS",
+    "gcc-strict-run_windows_transport_tests": "PASS",
+    "gcc-strict-run_bringup_tests": "PASS",
+    "gcc-strict-run_dma_tests": "PASS",
+    "gcc-strict-run_nhlt_bounds_tests": "PASS",
+    "gcc-strict-run_ipc4_protocol_tests": "PASS",
+    "gcc-strict-run_dma_plan_tests": "PASS",
+    "gcc-strict-run_codec_control_tests": "PASS",
+    "gcc-strict-test_diagnostic_disarm": "PASS",
+    "gcc-strict-test_dmic_diagnostic": "PASS",
+    "gcc-strict-test_v8_dmic_candidate": "PASS",
+    "gcc-strict-test_dmic_detection": "PASS",
+    "gcc-strict-test_dmic_dma_preflight": "PASS",
+    "gcc-strict-test_owned_dma_preflight": "PASS",
+    "gcc-strict-test_dma_journal": "PASS",
+    "gcc-strict-test_rom_dma_release": "PASS",
+    "gcc-strict-test_simplified_rom_boot": "PASS",
+    "gcc-strict-test_adsp_discovery": "PASS",
+    "gcc-strict-test_voice_period": "PASS",
+    "gcc-strict-test_voice_page_lease": "PASS",
+    "gcc-strict-test_rom_preflight": "PASS",
+    "gcc-strict-test_power_acpi_preflight": "PASS",
+    "gcc-strict-test_iccmax_transport": "PASS",
+    "gcc-strict-test_capture_descriptor": "PASS",
+    "gcc-strict-run_dmic_route_tests": "PASS",
+    "gcc-strict-run_nhlt_graph_tests": "PASS",
+    "gcc-sanitizers-dmic-profile": "PASS",
+    "gcc-sanitizers-board": "PASS",
+    "gcc-sanitizers-resources": "PASS",
+    "gcc-sanitizers-acpi": "PASS",
+    "gcc-sanitizers-map": "PASS",
+    "gcc-sanitizers-clock": "PASS",
+    "gcc-sanitizers-firmware": "PASS",
+    "gcc-sanitizers-catalog": "PASS",
+    "gcc-sanitizers-profile-cache": "PASS",
+    "gcc-sanitizers-codec-locked": "PASS",
+    "gcc-sanitizers-codec-mock": "PASS",
+    "gcc-sanitizers-amp-locked": "PASS",
+    "gcc-sanitizers-amp-mock": "PASS",
+    "gcc-sanitizers-init-locked": "PASS",
+    "gcc-sanitizers-init-mock": "PASS",
+    "gcc-sanitizers-run_loader_transport_tests": "PASS",
+    "gcc-sanitizers-run_windows_transport_tests": "PASS",
+    "gcc-sanitizers-run_bringup_tests": "PASS",
+    "gcc-sanitizers-run_dma_tests": "PASS",
+    "gcc-sanitizers-run_nhlt_bounds_tests": "PASS",
+    "gcc-sanitizers-run_ipc4_protocol_tests": "PASS",
+    "gcc-sanitizers-run_dma_plan_tests": "PASS",
+    "gcc-sanitizers-run_codec_control_tests": "PASS",
+    "gcc-sanitizers-test_diagnostic_disarm": "PASS",
+    "gcc-sanitizers-test_dmic_diagnostic": "PASS",
+    "gcc-sanitizers-test_v8_dmic_candidate": "PASS",
+    "gcc-sanitizers-test_dmic_detection": "PASS",
+    "gcc-sanitizers-test_dmic_dma_preflight": "PASS",
+    "gcc-sanitizers-test_owned_dma_preflight": "PASS",
+    "gcc-sanitizers-test_dma_journal": "PASS",
+    "gcc-sanitizers-test_rom_dma_release": "PASS",
+    "gcc-sanitizers-test_simplified_rom_boot": "PASS",
+    "gcc-sanitizers-test_adsp_discovery": "PASS",
+    "gcc-sanitizers-test_voice_period": "PASS",
+    "gcc-sanitizers-test_voice_page_lease": "PASS",
+    "gcc-sanitizers-test_rom_preflight": "PASS",
+    "gcc-sanitizers-test_power_acpi_preflight": "PASS",
+    "gcc-sanitizers-test_iccmax_transport": "PASS",
+    "gcc-sanitizers-test_capture_descriptor": "PASS",
+    "gcc-sanitizers-run_dmic_route_tests": "PASS",
+    "gcc-sanitizers-run_nhlt_graph_tests": "PASS",
+    "gcc-analyzer-dmic-profile": "PASS",
+    "gcc-analyzer-board": "PASS",
+    "gcc-analyzer-resources": "PASS",
+    "gcc-analyzer-acpi": "PASS",
+    "gcc-analyzer-map": "PASS",
+    "gcc-analyzer-clock": "PASS",
+    "gcc-analyzer-firmware": "PASS",
+    "gcc-analyzer-catalog": "PASS",
+    "gcc-analyzer-profile-cache": "PASS",
+    "gcc-analyzer-codec-locked": "PASS",
+    "gcc-analyzer-codec-mock": "PASS",
+    "gcc-analyzer-amp-locked": "PASS",
+    "gcc-analyzer-amp-mock": "PASS",
+    "gcc-analyzer-init-locked": "PASS",
+    "gcc-analyzer-init-mock": "PASS",
+    "gcc-analyzer-run_loader_transport_tests": "PASS",
+    "gcc-analyzer-run_windows_transport_tests": "PASS",
+    "gcc-analyzer-run_bringup_tests": "PASS",
+    "gcc-analyzer-run_dma_tests": "PASS",
+    "gcc-analyzer-run_nhlt_bounds_tests": "PASS",
+    "gcc-analyzer-run_ipc4_protocol_tests": "PASS",
+    "gcc-analyzer-run_dma_plan_tests": "PASS",
+    "gcc-analyzer-run_codec_control_tests": "PASS",
+    "gcc-analyzer-test_diagnostic_disarm": "PASS",
+    "gcc-analyzer-test_dmic_diagnostic": "PASS",
+    "gcc-analyzer-test_v8_dmic_candidate": "PASS",
+    "gcc-analyzer-test_dmic_detection": "PASS",
+    "gcc-analyzer-test_dmic_dma_preflight": "PASS",
+    "gcc-analyzer-test_owned_dma_preflight": "PASS",
+    "gcc-analyzer-test_dma_journal": "PASS",
+    "gcc-analyzer-test_rom_dma_release": "PASS",
+    "gcc-analyzer-test_simplified_rom_boot": "PASS",
+    "gcc-analyzer-test_adsp_discovery": "PASS",
+    "gcc-analyzer-test_voice_period": "PASS",
+    "gcc-analyzer-test_voice_page_lease": "PASS",
+    "gcc-analyzer-test_rom_preflight": "PASS",
+    "gcc-analyzer-test_power_acpi_preflight": "PASS",
+    "gcc-analyzer-test_iccmax_transport": "PASS",
+    "gcc-analyzer-test_capture_descriptor": "PASS",
+    "gcc-analyzer-run_dmic_route_tests": "PASS",
+    "gcc-analyzer-run_nhlt_graph_tests": "PASS",
+    "clang-strict-dmic-profile": "PASS",
+    "clang-strict-board": "PASS",
+    "clang-strict-resources": "PASS",
+    "clang-strict-acpi": "PASS",
+    "clang-strict-map": "PASS",
+    "clang-strict-clock": "PASS",
+    "clang-strict-firmware": "PASS",
+    "clang-strict-catalog": "PASS",
+    "clang-strict-profile-cache": "PASS",
+    "clang-strict-codec-locked": "PASS",
+    "clang-strict-codec-mock": "PASS",
+    "clang-strict-amp-locked": "PASS",
+    "clang-strict-amp-mock": "PASS",
+    "clang-strict-init-locked": "PASS",
+    "clang-strict-init-mock": "PASS",
+    "clang-strict-run_loader_transport_tests": "PASS",
+    "clang-strict-run_windows_transport_tests": "PASS",
+    "clang-strict-run_bringup_tests": "PASS",
+    "clang-strict-run_dma_tests": "PASS",
+    "clang-strict-run_nhlt_bounds_tests": "PASS",
+    "clang-strict-run_ipc4_protocol_tests": "PASS",
+    "clang-strict-run_dma_plan_tests": "PASS",
+    "clang-strict-run_codec_control_tests": "PASS",
+    "clang-strict-test_diagnostic_disarm": "PASS",
+    "clang-strict-test_dmic_diagnostic": "PASS",
+    "clang-strict-test_v8_dmic_candidate": "PASS",
+    "clang-strict-test_dmic_detection": "PASS",
+    "clang-strict-test_dmic_dma_preflight": "PASS",
+    "clang-strict-test_owned_dma_preflight": "PASS",
+    "clang-strict-test_dma_journal": "PASS",
+    "clang-strict-test_rom_dma_release": "PASS",
+    "clang-strict-test_simplified_rom_boot": "PASS",
+    "clang-strict-test_adsp_discovery": "PASS",
+    "clang-strict-test_voice_period": "PASS",
+    "clang-strict-test_voice_page_lease": {
+      "first_run": "clang++ executable missing",
+      "rerun": "PASS: production PortCls V5 page allocation for all four roles, partial/malformed MDL rollback, synchronous parent drain and repeated free"
+    },
+    "clang-strict-test_rom_preflight": "PASS",
+    "clang-strict-test_power_acpi_preflight": "PASS",
+    "clang-strict-test_iccmax_transport": "PASS",
+    "clang-strict-test_capture_descriptor": "PASS",
+    "clang-strict-run_dmic_route_tests": "PASS",
+    "clang-strict-run_nhlt_graph_tests": "PASS",
+    "clang-sanitizers-dmic-profile": "PASS",
+    "clang-sanitizers-board": "PASS",
+    "clang-sanitizers-resources": "PASS",
+    "clang-sanitizers-acpi": "PASS",
+    "clang-sanitizers-map": "PASS",
+    "clang-sanitizers-clock": "PASS",
+    "clang-sanitizers-firmware": "PASS",
+    "clang-sanitizers-catalog": "PASS",
+    "clang-sanitizers-profile-cache": "PASS",
+    "clang-sanitizers-codec-locked": "PASS",
+    "clang-sanitizers-codec-mock": "PASS",
+    "clang-sanitizers-amp-locked": "PASS",
+    "clang-sanitizers-amp-mock": "PASS",
+    "clang-sanitizers-init-locked": "PASS",
+    "clang-sanitizers-init-mock": "PASS",
+    "clang-sanitizers-run_loader_transport_tests": "PASS",
+    "clang-sanitizers-run_windows_transport_tests": "PASS",
+    "clang-sanitizers-run_bringup_tests": "PASS",
+    "clang-sanitizers-run_dma_tests": "PASS",
+    "clang-sanitizers-run_nhlt_bounds_tests": "PASS",
+    "clang-sanitizers-run_ipc4_protocol_tests": "PASS",
+    "clang-sanitizers-run_dma_plan_tests": "PASS",
+    "clang-sanitizers-run_codec_control_tests": "PASS",
+    "clang-sanitizers-test_diagnostic_disarm": "PASS",
+    "clang-sanitizers-test_dmic_diagnostic": "PASS",
+    "clang-sanitizers-test_v8_dmic_candidate": "PASS",
+    "clang-sanitizers-test_dmic_detection": "PASS",
+    "clang-sanitizers-test_dmic_dma_preflight": "PASS",
+    "clang-sanitizers-test_owned_dma_preflight": "PASS",
+    "clang-sanitizers-test_dma_journal": "PASS",
+    "clang-sanitizers-test_rom_dma_release": "PASS",
+    "clang-sanitizers-test_simplified_rom_boot": "PASS",
+    "clang-sanitizers-test_adsp_discovery": "PASS",
+    "clang-sanitizers-test_voice_period": "PASS",
+    "clang-sanitizers-test_voice_page_lease": {
+      "first_run": "clang++ executable missing",
+      "rerun": "PASS: production PortCls V5 page allocation for all four roles, partial/malformed MDL rollback, synchronous parent drain and repeated free"
+    },
+    "clang-sanitizers-test_rom_preflight": "PASS",
+    "clang-sanitizers-test_power_acpi_preflight": "PASS",
+    "clang-sanitizers-test_iccmax_transport": "PASS",
+    "clang-sanitizers-test_capture_descriptor": "PASS",
+    "clang-sanitizers-run_dmic_route_tests": "PASS",
+    "clang-sanitizers-run_nhlt_graph_tests": "PASS"
+  }
+}
