@@ -18,3 +18,7 @@ int pj3_ready(const PJ_BYTE *data, PJ_DWORD bytes);
 typedef struct { PJ_DWORD word[27]; } pj3_request;
 int pj3_encode(pj3_request *q, PJ_DWORD command, PJ_DWORD component, PJ_DWORD tag);
 int pj3_reply(const pj3_request *q, const PJ_BYTE *data, PJ_DWORD bytes);
+
+/* Linux v6.12 sof_ipc_dai_config, including the full platform union. */
+typedef struct { PJ_DWORD word[54]; } pj3_dai;
+void pj3_ssp0(pj3_dai *config);

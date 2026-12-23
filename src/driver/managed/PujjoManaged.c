@@ -141,6 +141,7 @@ static BOOLEAN Profile(SESSION *s,ULONG role)
  * headset description. No endpoint is published in that case. */
 static NTSTATUS Begin3(SESSION *s,PVOID ri,PVOID tplg)
 {
+    pj3_dai dai;
     UCHAR ready[PJ3_READY]={0};
     ULONG n=0;
     NTSTATUS status;
@@ -155,7 +156,8 @@ static NTSTATUS Begin3(SESSION *s,PVOID ri,PVOID tplg)
     if (status==STATUS_SUCCESS) {
         if (!Profile(s,PJ_PHONES)) return STATUS_DEVICE_CONFIGURATION_ERROR;
         s->Component=MAXULONG;
-        status=s->V3.Phones(s->Token,tplg,49907,&s->Component);
+        pj3_ssp0(&dai);
+        status=s->V3.Phones(s->Token,tplg,49907,(const UCHAR *)&dai,sizeof(dai),&s->Component);
         if (status!=STATUS_SUCCESS || s->Lost || s->Closing || s->Component==MAXULONG)
             return Fault(s,status);
         s->Endpoints[PJ_PHONES].Parent=s;
@@ -301,9 +303,6 @@ static NTSTATUS Run(SESSION *s,STREAM *t)
         status=Request3(s,PJ3_PARAMS);
         if (status!=STATUS_SUCCESS) return status;
         t->Created=TRUE;
-        status=Request3(s,PJ3_START);
-        if (status!=STATUS_SUCCESS) return status;
-        s->Triggered=TRUE;
     } else {
         status=s->Owner.Reserve(s->Token,role,t->Frames,&ids,&t->Reserved);
         if (status!=STATUS_SUCCESS || !t->Reserved) return Fault(s,status);
@@ -345,6 +344,13 @@ static NTSTATUS Run(SESSION *s,STREAM *t)
     status=s->Owner.Start(t->Reserved,t,t->Capture?NULL:Fill,Complete);
     if (status!=STATUS_SUCCESS || !Live(s) || (t->Powered && !p->IsActive(p->Header.Context,t)))
         return Fault(s,status);
+    /* Linux ipc3_pcm_ops leaves ipc_first_on_start clear. */
+    if (s->Ipc3) {
+        status=Request3(s,PJ3_START);
+        if (status!=STATUS_SUCCESS) return status;
+        s->Triggered=TRUE;
+        if (!p->IsActive(p->Header.Context,t)) return Fault(s,STATUS_DEVICE_NOT_READY);
+    }
     status=Command(s,PJ_GAIN,r->GainCeilingQ31);
     if (status!=STATUS_SUCCESS || !Live(s) || (t->Powered && !p->IsActive(p->Header.Context,t)))
         return Fault(s,status);
@@ -573,6 +579,9 @@ static NTSTATUS Prepare(WDFDEVICE device,WDFCMRESLIST raw,WDFCMRESLIST translate
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     /* Never interpret the appearance of an interface as DMA admission. */
     if (PjControllerAdmission(NULL)!=STATUS_SUCCESS) return STATUS_DEVICE_NOT_READY;
+    s->Ipc3=FALSE;
+    RtlZeroMemory(&s->V3,sizeof(s->V3));
+    RtlZeroMemory(p,sizeof(*p));
     status=WdfFdoQueryForInterface(device,&GUID_PUJJO_MANAGED_IPC3,
         &s->V3.Common.Header,sizeof(s->V3),3,NULL);
     if (status==STATUS_SUCCESS) {

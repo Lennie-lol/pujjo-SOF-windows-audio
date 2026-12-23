@@ -62,8 +62,11 @@ typedef struct {
      * Poison token and mute on panic, reboot, timeout or lost interrupts. */
     NTSTATUS (*Cold)(PVOID,const UCHAR *,ULONG,PVOID *,PUCHAR,ULONG,PULONG);
     /* Install only muted pipeline 2 from the pinned topology. Return the
-     * allocated PCM1P component, not the PCM number. End destroys graph. */
-    NTSTATUS (*Phones)(PVOID,const UCHAR *,ULONG,PULONG);
+     * allocated PCM1P component. Borrow tplg and SSP0 DAI_CONFIG only for
+     * this call. End destroys graph. ReservePhones must establish and
+     * verify muted clocks before codec preparation. Start primes and
+     * runs HDA before IPC START, Stop drains it after IPC STOP. */
+    NTSTATUS (*Phones)(PVOID,const UCHAR *,ULONG,const UCHAR *,ULONG,PULONG);
     /* Own private 65536-byte HDA ring with 4096-byte periods. Adapt CPU
      * callback cadence without changing V1 lead bounds or QPC semantics.
      * Reject if the bridge or address-free HDA mode isn't supported. */

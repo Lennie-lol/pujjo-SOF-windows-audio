@@ -79,3 +79,27 @@ int pj3_reply(const pj3_request *q,const PJ_BYTE *p,PJ_DWORD bytes)
     return le(p+4)==PJ3_PARAMS && le(p+12)==q->word[2] &&
         le(p+16)%76==0 && le(p+16)<=4096-76;
 }
+
+/* sof_link_ssp_load and sof_dai_set_format for this pinned topology.
+ * Initial setup only. The owner must coordinate subsequent stage flags
+ * with the widget lifetime and reject machines requiring MCLK overrides. */
+void pj3_ssp0(pj3_dai *config)
+{
+    PJ_DWORD i;
+    PJ_DWORD *ssp=config->word+13;
+    for (i=0;i<54;i++) config->word[i]=0;
+    config->word[0]=sizeof(*config);
+    config->word[1]=0x80010000u; /* DAI_CONFIG */
+    config->word[2]=1; /* Intel SSP, index 0 */
+    config->word[4]=0x4001; /* I2S, codec consumes BCLK and frame sync */
+    ssp[2]=19200000;
+    ssp[3]=48000;
+    ssp[4]=2400000;
+    ssp[5]=2;
+    ssp[6]=3;
+    ssp[7]=3;
+    ssp[8]=24;
+    ssp[9]=25;
+    ssp[10]=1; /* MCLK direction */
+    ssp[12]=0x80; /* BCLK early start */
+}
